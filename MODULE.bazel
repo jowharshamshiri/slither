@@ -1,0 +1,5 @@
+module(name = "can.slither")
+
+bazel_dep(name = "rattle", version = "0.3.58")
+
+bazel_dep(name = "can.forktongue", version = "0.2.63", repo_name = "forktongue")

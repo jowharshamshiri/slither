@@ -1,0 +1,174 @@
+-- Copyright 2026 The slither contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The loops: every scan stays within its text, the parts of a host and of an authority lie in order within theirs, and numbers stay
+-- below their caps.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.slither.crate.given use
+    host-ipv4-given, host-ipv4_number-given, host-ipv4_text-given, host-ipv6-given, host-ipv6_text-given, host-last_part-given,
+    parser-authority-given, parser-clean-given, parser-file_host-given, parser-fragment-given, parser-host_and_port-given,
+    parser-opaque_path-given, parser-path-given, parser-port_number-given, parser-query-given, parser-scheme_end-given,
+    parser-shorten-given, parser-skip_slashes-given, percent-decode-given, web-replace_host-given
+from RattleGenerated.Prelude use length, true, ℕ, ⊤, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+
+abbrev pub host-ipv4 {𝓁} : host-ipv4-given {𝓁, _}
+host-ipv4 = record {
+  loop-at = λ now. (now.start ≤ now.at) × (now.end ≤ length now.text.now) × (now.count ≤ 4)
+    × (length now.numbers ≡ 4);
+  loop-at-measure = λ now. now.end + 1 - now.at;
+  loop-i = λ now. (now.i ≤ 4) × (now.count ≤ 4) × (length now.numbers ≡ 4);
+  loop-i-measure = λ now. now.count - now.i;
+  loop-j = λ now. (now.j ≤ 4) × (now.count ≤ 4) × (length now.numbers ≡ 4);
+  loop-j-measure = λ now. now.count - now.j;
+}
+
+abbrev pub host-ipv4_number {𝓁} : host-ipv4_number-given {𝓁, _}
+host-ipv4_number = record {
+  loop-at = λ now. (now.value ≤ 4294967296) × (now.radix ≤ 16);
+  loop-at-measure = λ now. length now.part - now.at;
+}
+
+abbrev pub host-ipv4_text {𝓁} : host-ipv4_text-given {𝓁, _}
+host-ipv4_text = record {
+  loop-shift = λ now. (now.shift ≤ 32) × (now.shift % 8 ≡ 0);
+  loop-shift-measure = λ now. now.shift;
+}
+
+abbrev pub host-ipv6 {𝓁} : host-ipv6-given {𝓁, _}
+host-ipv6 = record {
+  loop-p = λ now. (now.piece ≤ 8) × (now.compress ≤ now.piece) × (length now.address ≡ 8)
+    × (now.n ≡ length now.text.now);
+  loop-p-measure = λ now. now.n - now.p;
+  loop-length = λ now. (now.begin + now.length ≡ now.p) × (now.p ≤ now.n) × (now.length ≤ 4)
+    × (now.value < 65536) × ((now.length < 4) → now.value < 4096) × ((now.length < 3) → now.value < 256)
+    × ((now.length < 2) → now.value < 16) × ((now.length < 1) → now.value ≡ 0)
+    × (now.piece < 8) × (now.compress ≤ now.piece) × (length now.address ≡ 8) × (now.n ≡ length now.text.now);
+  loop-length-measure = λ now. 4 - now.length;
+  loop-p-then-text-eq46 = λ now. (now.seen ≤ 4) × (now.o0 ≤ 255) × (now.o1 ≤ 255) × (now.o2 ≤ 255) × (now.o3 ≤ 255)
+    × (now.piece ≤ 6) × (now.compress ≤ now.piece) × (length now.address ≡ 8) × (now.n ≡ length now.text.now);
+  loop-p-then-text-eq46-measure = λ now. now.n - now.p;
+  loop-p-then-text-eq46-2 = λ now. (now.first < now.p) × (now.p ≤ now.n) × (now.octet ≤ 255)
+    × (now.seen ≤ 4) × (now.o0 ≤ 255) × (now.o1 ≤ 255) × (now.o2 ≤ 255) × (now.o3 ≤ 255)
+    × (now.piece ≤ 6) × (now.compress ≤ now.piece) × (length now.address ≡ 8) × (now.n ≡ length now.text.now);
+  loop-p-then-text-eq46-2-measure = λ now. now.n - now.p;
+  loop-to = λ now. (now.compress + now.swaps ≤ 8) × (now.to ≤ 7) × (length now.address ≡ 8);
+  loop-to-measure = λ now. now.swaps;
+}
+
+abbrev pub host-ipv6_text {𝓁} : host-ipv6_text-given {𝓁, _}
+host-ipv6_text = record {
+  loop-i = λ now. (now.i ≤ 8) × (length now.pieces ≡ 8)
+    × (((now.best_start ≡ 8) × (now.best_length ≡ 0)) ⊎ ((2 ≤ now.best_length) × (now.best_start + now.best_length ≤ 8)));
+  loop-i-measure = λ now. 8 - now.i;
+  loop-j = λ now. (now.i < now.j) × (now.j ≤ 8) × (now.i < 8) × (length now.pieces ≡ 8)
+    × (((now.best_start ≡ 8) × (now.best_length ≡ 0)) ⊎ ((2 ≤ now.best_length) × (now.best_start + now.best_length ≤ 8)));
+  loop-j-measure = λ now. 8 - now.j;
+  loop-i-2 = λ now. (now.i ≤ 8) × (length now.pieces ≡ 8) × (length now.digits.now ≡ 16)
+    × (((now.best_start ≡ 8) × (now.best_length ≡ 0)) ⊎ ((2 ≤ now.best_length) × (now.best_start + now.best_length ≤ 8)));
+  loop-i-2-measure = λ now. 8 - now.i;
+  loop-shift = λ now. (now.i < 8) × (length now.pieces ≡ 8) × (length now.digits.now ≡ 16)
+    × (now.shift ≤ 16) × (now.shift % 4 ≡ 0)
+    × (((now.best_start ≡ 8) × (now.best_length ≡ 0)) ⊎ ((2 ≤ now.best_length) × (now.best_start + now.best_length ≤ 8)));
+  loop-shift-measure = λ now. now.shift;
+}
+
+abbrev pub host-last_part {𝓁} : host-last_part-given {𝓁, _}
+host-last_part = record {
+  loop-start = λ now. (now.start ≤ now.end) × (now.end ≤ length now.text.now);
+  loop-start-measure = λ now. now.start;
+}
+
+abbrev pub parser-authority {𝓁} : parser-authority-given {𝓁, _}
+parser-authority = record {
+  loop-end = λ now. (now.at ≤ now.end) × (now.end ≤ length now.text.now);
+  loop-end-measure = λ now. length now.text - now.end;
+  loop-i = λ now. (now.at ≤ now.i) × (now.i ≤ now.end) × (now.end ≤ length now.text.now)
+    × (now.at ≤ now.at_sign) × (now.at_sign ≤ now.end);
+  loop-i-measure = λ now. now.end - now.i;
+  loop-j = λ now. (now.at ≤ now.j) × (now.at_sign < now.end) × (now.end ≤ length now.text.now);
+  loop-j-measure = λ now. now.at_sign - now.j;
+}
+
+abbrev pub parser-clean {𝓁} : parser-clean-given {𝓁, _}
+parser-clean = record {
+  loop-start = λ now. now.start ≤ length now.input.now;
+  loop-start-measure = λ now. length now.input - now.start;
+  loop-end = λ now. (now.start ≤ now.end) × (now.end ≤ length now.input.now);
+  loop-end-measure = λ now. now.end;
+  loop-at = λ now. now.end ≤ length now.input.now;
+  loop-at-measure = λ now. now.end - now.at;
+}
+
+abbrev pub parser-file_host {𝓁} : parser-file_host-given {𝓁, _}
+parser-file_host = record {
+  loop-end = λ now. (now.at ≤ now.end) × (now.end ≤ length now.text.now);
+  loop-end-measure = λ now. length now.text - now.end;
+}
+
+abbrev pub parser-fragment {𝓁} : parser-fragment-given {𝓁, _}
+parser-fragment = record {
+  loop-p = λ now. ⊤;
+  loop-p-measure = λ now. length now.text - now.p;
+}
+
+abbrev pub parser-host_and_port {𝓁} : parser-host_and_port-given {𝓁, _}
+parser-host_and_port = record {
+  loop-i = λ now. (now.start ≤ now.i) × (now.i ≤ now.end) × (now.end ≤ length now.text.now) × (now.colon ≡ now.end);
+  loop-i-measure = λ now. now.end - now.i;
+}
+
+abbrev pub parser-opaque_path {𝓁} : parser-opaque_path-given {𝓁, _}
+parser-opaque_path = record {
+  loop-p = λ now. ⊤;
+  loop-p-measure = λ now. length now.text - now.p;
+}
+
+abbrev pub parser-path {𝓁} : parser-path-given {𝓁, _}
+parser-path = record {
+  loop-p = λ now. ⊤;
+  loop-p-measure = λ now. length now.text + 1 - now.p;
+}
+
+abbrev pub parser-port_number {𝓁} : parser-port_number-given {𝓁, _}
+parser-port_number = record {
+  loop-b = λ now. now.value ≤ 65536;
+}
+
+abbrev pub parser-query {𝓁} : parser-query-given {𝓁, _}
+parser-query = record {
+  loop-p = λ now. ⊤;
+  loop-p-measure = λ now. length now.text - now.p;
+}
+
+abbrev pub parser-scheme_end {𝓁} : parser-scheme_end-given {𝓁, _}
+parser-scheme_end = record {
+  loop-at = λ now. (1 ≤ now.at) × (now.at ≤ length now.text.now);
+  loop-at-measure = λ now. length now.text - now.at;
+}
+
+abbrev pub parser-shorten {𝓁} : parser-shorten-given {𝓁, _}
+parser-shorten = record {
+  loop-end = λ now. now.end ≤ length now.path.old;
+  loop-end-measure = λ now. now.end;
+}
+
+abbrev pub parser-skip_slashes {𝓁} : parser-skip_slashes-given {𝓁, _}
+parser-skip_slashes = record {
+  loop-at = λ now. (now.args.at ≤ now.at) × ((now.args.at ≤ length now.text.now) → now.at ≤ length now.text.now);
+  loop-at-measure = λ now. length now.text - now.at;
+}
+
+abbrev pub percent-decode {𝓁} : percent-decode-given {𝓁, _}
+percent-decode = record {
+  loop-at = λ now. now.at ≤ length now.text.now;
+  loop-at-measure = λ now. length now.text - now.at;
+}
+
+abbrev pub web-replace_host {𝓁} : web-replace_host-given {𝓁, _}
+web-replace_host = record {
+  loop-end = λ now. now.end ≤ length now.text;
+  loop-end-measure = λ now. length now.text - now.end;
+}

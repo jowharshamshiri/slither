@@ -1,0 +1,69 @@
+// Copyright 2026 The slither contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! What can be wrong.
+
+use forktongue::IdnaError;
+use std::error::Error;
+use std::fmt::{self, Display, Formatter};
+
+/// Why text is not a URL or a host, or why a change was refused. It never holds any of the text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UrlError {
+    /// The text has no scheme, and there is no base that it could be relative to. Also given by `join` if the base has an opaque
+    /// path, as `mailto:a@b.example` has: only a reference that begins with `#` can be joined to that.
+    NoBase,
+    /// Not a letter and then letters, digits, `+`, `-` and `.`.
+    InvalidScheme,
+    /// The scheme needs a host and there is none, or nothing is left of it.
+    MissingHost,
+    /// A character that no host may have, such as a space, or a `:` that begins no port.
+    ForbiddenHostCharacter,
+    /// The host's percent-encoded bytes are not UTF-8.
+    HostNotUtf8,
+    /// A domain name that is not ASCII and has no ASCII form.
+    InvalidDomain(IdnaError),
+    /// A host whose last part is a number, but that is no IPv4 address.
+    InvalidIpv4,
+    /// A host that begins with `[` and is no IPv6 address in brackets.
+    InvalidIpv6,
+    /// Not a decimal number up to 65535.
+    InvalidPort,
+    /// A user name or a password with no host after it.
+    CredentialsWithoutHost,
+    /// `.` or `..` as a segment of a path: no spelling keeps them from being resolved.
+    DotSegment,
+    /// This URL cannot take the change, such as a port for `mailto:` or another host for a path that is opaque.
+    NotAllowed,
+    /// Not a `file` URL of a path on this machine.
+    NotAFile,
+}
+
+impl Display for UrlError {
+    // It writes some text, whatever the error, so writing it into a string never fails.
+    ghost shows = { λ _. Some specs.any_text };
+
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(text_of(*self))
+    }
+}
+
+fn text_of(error: UrlError) -> &'static str {
+    match error {
+        UrlError::NoBase => "a relative URL without a base that it can be joined to",
+        UrlError::InvalidScheme => "an invalid scheme",
+        UrlError::MissingHost => "the host is missing",
+        UrlError::ForbiddenHostCharacter => "a character that no host may have",
+        UrlError::HostNotUtf8 => "the host is not UTF-8",
+        UrlError::InvalidDomain(_) => "an invalid international domain name",
+        UrlError::InvalidIpv4 => "an invalid IPv4 address",
+        UrlError::InvalidIpv6 => "an invalid IPv6 address",
+        UrlError::InvalidPort => "an invalid port",
+        UrlError::CredentialsWithoutHost => "a user name or password without a host",
+        UrlError::DotSegment => "`.` or `..` as a segment of a path",
+        UrlError::NotAllowed => "this URL cannot have that",
+        UrlError::NotAFile => "not the URL of a file on this machine",
+    }
+}
+
+impl Error for UrlError {}

@@ -1,0 +1,73 @@
+// Copyright 2026 The slither contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! `application/x-www-form-urlencoded`: names and values, as in most query strings and in the bodies that forms send.
+
+use crate::percent::{ascii, decode, push_escape};
+
+/// The names and values of a query string, without its `?`, or of a form's body, in order. A `+` is a space, percent-encoding is
+/// decoded, and bytes that are not UTF-8 become U+FFFD. A name without `=` has the value `""`. Nothing is an error.
+///
+/// Each `&` can make another pair of strings, so bound the length of `text` first.
+pub fn parse(text: &[u8]) -> Vec<(String, String)> {
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    let mut name: Vec<u8> = Vec::new();
+    let mut value: Vec<u8> = Vec::new();
+    let mut in_value = false;
+    for &b in text {
+        if b == b'&' {
+            if in_value || name.len() > 0 {
+                pairs.push((decoded(&name), decoded(&value)));
+            }
+            name = Vec::new();
+            value = Vec::new();
+            in_value = false;
+        } else if b == b'=' && !in_value {
+            in_value = true;
+        } else {
+            let c = if b == b'+' { b' ' } else { b };
+            if in_value {
+                value.push(c);
+            } else {
+                name.push(c);
+            }
+        }
+    }
+    if in_value || name.len() > 0 {
+        pairs.push((decoded(&name), decoded(&value)));
+    }
+    pairs
+}
+
+/// Names and values as a query string without `?`, or as a form's body. `parse` gives the same pairs back.
+pub fn write(pairs: &[(String, String)]) -> String {
+    let mut out: Vec<u8> = Vec::new();
+    let mut is_first = true;
+    for pair in pairs {
+        if !is_first {
+            out.push(b'&');
+        }
+        is_first = false;
+        push(&mut out, pair.0.as_bytes());
+        out.push(b'=');
+        push(&mut out, pair.1.as_bytes());
+    }
+    ascii(&out)
+}
+
+fn decoded(text: &[u8]) -> String {
+    String::from_utf8_lossy(&decode(text)).into_owned()
+}
+
+/// Only letters, digits, `*`, `-`, `.` and `_` stand for themselves, and a space becomes `+`.
+fn push(out: &mut Vec<u8>, text: &[u8]) {
+    for &b in text {
+        if b == b' ' {
+            out.push(b'+');
+        } else if b.is_ascii_alphanumeric() || b == b'*' || b == b'-' || b == b'.' || b == b'_' {
+            out.push(b);
+        } else {
+            push_escape(out, b);
+        }
+    }
+}

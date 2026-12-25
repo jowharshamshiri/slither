@@ -1,0 +1,8 @@
+-- Copyright 2026 The slither contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the functions may do beside giving their results, and that what they write is some text.
+
+pub mod Allows
+pub mod Text
+pub from Text use any_text

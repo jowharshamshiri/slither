@@ -1,0 +1,136 @@
+// Copyright 2026 The slither contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Percent-encoding: bytes that may not stand in a part of a URL, written as `%` and two hexadecimal digits.
+
+/// Which bytes are encoded: the percent-encode sets of the URL Standard. Every set has the control characters and all bytes above
+/// `~`, so what is encoded is ASCII. Only `Component` has `%` itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Set {
+    /// Nothing more.
+    Control,
+    /// Also space, `"`, `<`, `>` and `` ` ``.
+    Fragment,
+    /// Also space, `"`, `#`, `<` and `>`.
+    Query,
+    /// `Query` and `'`, for the schemes http, https, ws, wss, ftp and file.
+    SpecialQuery,
+    /// `Query` and `?`, `^`, `` ` ``, `{` and `}`.
+    Path,
+    /// `Path` and `/`, `:`, `;`, `=`, `@`, `[`, `\`, `]` and `|`.
+    Userinfo,
+    /// `Userinfo` and `$`, `%`, `&`, `+` and `,`. For plain text that becomes one piece of a URL: a segment, a name or a value.
+    Component,
+}
+
+fn in_query(b: u8) -> bool {
+    b == b' ' || b == b'"' || b == b'#' || b == b'<' || b == b'>'
+}
+
+fn in_path(b: u8) -> bool {
+    in_query(b) || b == b'?' || b == b'^' || b == b'`' || b == b'{' || b == b'}'
+}
+
+fn in_userinfo(b: u8) -> bool {
+    in_path(b) || b == b'/' || b == b':' || b == b';' || b == b'=' || b == b'@' || (b >= b'[' && b <= b']') || b == b'|'
+}
+
+fn holds(set: Set, b: u8) -> bool {
+    if b < 0x20 || b > 0x7e {
+        return true;
+    }
+    match set {
+        Set::Control => false,
+        Set::Fragment => b == b' ' || b == b'"' || b == b'<' || b == b'>' || b == b'`',
+        Set::Query => in_query(b),
+        Set::SpecialQuery => in_query(b) || b == b'\'',
+        Set::Path => in_path(b),
+        Set::Userinfo => in_userinfo(b),
+        Set::Component => in_userinfo(b) || (b >= b'$' && b <= b'&') || b == b'+' || b == b',',
+    }
+}
+
+/// `text` with each byte that is in `set` written as `%XX`.
+pub fn encode(text: &[u8], set: Set) -> String {
+    let mut out: Vec<u8> = Vec::new();
+    push_all(&mut out, set, text);
+    ascii(&out)
+}
+
+/// `text` with each `%` and two hexadecimal digits replaced by the byte that they spell. Any other `%` stays.
+///
+/// Take a URL apart before decoding its parts, decode once, and do not read the result as a URL again: it may have any byte, such
+/// as `/`, `?` and 0, and need not be UTF-8.
+pub fn decode(text: &[u8]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    let mut at = 0;
+    while at < text.len() {
+        match escape_at(text, at) {
+            Some(b) => {
+                out.push(b);
+                at += 3;
+            }
+            None => {
+                out.push(text[at]);
+                at += 1;
+            }
+        }
+    }
+    out
+}
+
+pub(crate) fn push(out: &mut Vec<u8>, set: Set, b: u8) {
+    if holds(set, b) {
+        push_escape(out, b);
+    } else {
+        out.push(b);
+    }
+}
+
+pub(crate) fn push_escape(out: &mut Vec<u8>, b: u8) {
+    let digits = b"0123456789ABCDEF";
+    out.push(b'%');
+    out.push(digits[(b / 16) as usize]);
+    out.push(digits[(b % 16) as usize]);
+}
+
+pub(crate) fn push_all(out: &mut Vec<u8>, set: Set, text: &[u8]) {
+    for &b in text {
+        push(out, set, b);
+    }
+}
+
+/// `bytes` as text. They are ASCII, as all is that was encoded.
+pub(crate) fn ascii(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    for &b in bytes {
+        out.push(b as char);
+    }
+    out
+}
+
+pub(crate) fn hex_value(b: u8) -> Option<u8>
+    ensures { (v : ℕ) → result ≡ Some v → v < 16 }
+{
+    if b >= b'0' && b <= b'9' {
+        Some(b - b'0')
+    } else if b >= b'a' && b <= b'f' {
+        Some(b - b'a' + 10)
+    } else if b >= b'A' && b <= b'F' {
+        Some(b - b'A' + 10)
+    } else {
+        None
+    }
+}
+
+/// The byte that `%` and two digits at `at` spell, if they are there.
+pub(crate) fn escape_at(text: &[u8], at: usize) -> Option<u8>
+    ensures { (v : ℕ) → result ≡ Some v → at + 2 < length text.now }
+{
+    if at >= text.len() || text.len() - at < 3 || text[at] != b'%' {
+        return None;
+    }
+    let high = hex_value(text[at + 1])?;
+    let low = hex_value(text[at + 2])?;
+    Some(high * 16 + low)
+}

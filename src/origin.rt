@@ -1,0 +1,79 @@
+// Copyright 2026 The slither contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Origins: what the web takes for one site.
+
+use crate::host::Host;
+use crate::url::{Url, default_port};
+use std::fmt::{self, Display, Formatter};
+
+/// A scheme, a host and a port. Two are equal if the web calls them the same origin. Written, it is `https://example.com:8443`,
+/// without the port if it is the scheme's default.
+#[derive(Clone, Debug, PartialEq, Eq, Drop)]
+pub struct Origin {
+    scheme: String,
+    host: Host,
+    port: Option<u16>,
+}
+
+impl Origin {
+    pub(crate) fn of(url: &Url) -> Option<Origin> {
+        if url.scheme == "blob" {
+            let Ok(inner) = Url::parse(&url.path) else { return None };
+            if inner.scheme == "http" || inner.scheme == "https" {
+                return Origin::tuple(&inner);
+            }
+            return None;
+        }
+        if url.is_special() && !url.is_file() {
+            return Origin::tuple(url);
+        }
+        None
+    }
+
+    fn tuple(url: &Url) -> Option<Origin> {
+        let Some(host) = &url.host else { return None };
+        Some(Origin { scheme: url.scheme.clone(), host: host.clone(), port: url.port })
+    }
+
+    /// `http`, `https`, `ws`, `wss` or `ftp`.
+    pub fn scheme(&self) -> &str {
+        &self.scheme
+    }
+
+    pub fn host(&self) -> &Host {
+        &self.host
+    }
+
+    /// The port, or `None` if it is the scheme's default.
+    pub fn port(&self) -> Option<u16> {
+        self.port
+    }
+
+    /// The port to connect to.
+    pub fn port_or_default(&self) -> Option<u16> {
+        match self.port {
+            Some(port) => Some(port),
+            None => default_port(&self.scheme),
+        }
+    }
+
+    fn written(&self) -> String {
+        let mut out = self.scheme.clone();
+        out.push_str("://");
+        out.push_str(&self.host.written());
+        if let Some(port) = self.port {
+            out.push(':');
+            out.push_str(&port.to_string());
+        }
+        out
+    }
+}
+
+impl Display for Origin {
+    ghost shows = { λ _. Some specs.any_text };
+
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.written())
+    }
+}

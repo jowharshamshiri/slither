@@ -1,0 +1,41 @@
+-- Copyright 2026 The slither contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.slither.crate.needs use
+    error-impl-Display-for-UrlError-fmt-returns-goal, host-impl-Display-for-Host-fmt-returns-goal, origin-impl-Display-for-Origin-fmt-returns-goal,
+    url-impl-Display-for-Url-fmt-returns-goal
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+-- What is written is the text of the error.
+pub error-impl-Display-for-UrlError-fmt-returns {𝓁} : error-impl-Display-for-UrlError-fmt-returns-goal {𝓁}
+error-impl-Display-for-UrlError-fmt-returns known =
+  let (passes, appends) = known.write_str.ensures.value in
+  (passes, λ stated plain done.
+    let (still_plain, appended) = appends stated plain done in
+    (still_plain, (known.text_of.result.now, tt, appended)))
+
+-- What is written is what `written` gives.
+pub host-impl-Display-for-Host-fmt-returns {𝓁} : host-impl-Display-for-Host-fmt-returns-goal {𝓁}
+host-impl-Display-for-Host-fmt-returns known =
+  let (passes, appends) = known.write_str.ensures.value in
+  (passes, λ stated plain done.
+    let (still_plain, appended) = appends stated plain done in
+    (still_plain, (_, tt, appended)))
+
+pub origin-impl-Display-for-Origin-fmt-returns {𝓁} : origin-impl-Display-for-Origin-fmt-returns-goal {𝓁}
+origin-impl-Display-for-Origin-fmt-returns known =
+  let (passes, appends) = known.write_str.ensures.value in
+  (passes, λ stated plain done.
+    let (still_plain, appended) = appends stated plain done in
+    (still_plain, (_, tt, appended)))
+
+pub url-impl-Display-for-Url-fmt-returns {𝓁} : url-impl-Display-for-Url-fmt-returns-goal {𝓁}
+url-impl-Display-for-Url-fmt-returns known =
+  let (passes, appends) = known.write_str.ensures.value in
+  (passes, λ stated plain done.
+    let (still_plain, appended) = appends stated plain done in
+    (still_plain, (_, tt, appended)))

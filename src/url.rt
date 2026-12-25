@@ -1,0 +1,378 @@
+// Copyright 2026 The slither contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! A URL, its parts and the changes to it.
+
+use crate::error::UrlError;
+use crate::host::{self, Host};
+use crate::origin::Origin;
+use crate::parser::{self, file_host_of, is_alpha, is_scheme_byte, lower};
+use crate::percent::{Set, ascii, decode, encode, escape_at};
+use std::fmt::{self, Display, Formatter};
+
+/// An absolute URL. Every value is one that the parser or a setter made, and a setter that gives an error has changed nothing.
+///
+/// The parts are as they stand in the URL: ASCII, and percent-encoded. `Display` writes the whole URL, and so does `Debug`: with the
+/// password, if there is one.
+///
+/// Two are equal if every part is, which is if they are written the same.
+#[derive(Clone, Debug, PartialEq, Eq, Drop)]
+pub struct Url {
+    pub(crate) scheme: String,
+    pub(crate) username: String,
+    pub(crate) password: String,
+    pub(crate) host: Option<Host>,
+    /// Never the scheme's default port.
+    pub(crate) port: Option<u16>,
+    /// Whether the path is one text rather than a list of segments, each after a `/`.
+    pub(crate) opaque_path: bool,
+    pub(crate) path: String,
+    pub(crate) query: Option<String>,
+    pub(crate) fragment: Option<String>,
+}
+
+/// Whether the standard has rules of its own for the scheme, given in lowercase.
+pub(crate) fn is_special(scheme: &str) -> bool {
+    scheme == "file" || default_port(scheme).is_some()
+}
+
+/// The port of http (80), https (443), ws (80), wss (443) and ftp (21), given in lowercase. Other schemes have none.
+pub fn default_port(scheme: &str) -> Option<u16> {
+    if scheme == "http" || scheme == "ws" {
+        Some(80)
+    } else if scheme == "https" || scheme == "wss" {
+        Some(443)
+    } else if scheme == "ftp" {
+        Some(21)
+    } else {
+        None
+    }
+}
+
+/// `text` in lowercase, if it is a scheme.
+pub(crate) fn scheme_of(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    if bytes.len() == 0 || !is_alpha(bytes[0]) {
+        return None;
+    }
+    let mut out: Vec<u8> = Vec::new();
+    for &b in bytes {
+        if !is_scheme_byte(b) {
+            return None;
+        }
+        out.push(lower(b));
+    }
+    Some(ascii(&out))
+}
+
+impl Url {
+    /// Reads a URL as a browser does: with `\` for `/` in http and its like, and without the tabs and line breaks anywhere in it and
+    /// the spaces and control characters around it.
+    pub fn parse(text: &str) -> Result<Url, UrlError> {
+        parser::parse(text, None)
+    }
+
+    /// The URL that `reference` means in a document at this one. A reference that is a URL by itself, or begins with two slashes, leads
+    /// to a host of its own.
+    pub fn join(&self, reference: &str) -> Result<Url, UrlError> {
+        parser::parse(reference, Some(self))
+    }
+
+    pub(crate) fn empty() -> Url {
+        Url {
+            scheme: String::new(),
+            username: String::new(),
+            password: String::new(),
+            host: None,
+            port: None,
+            opaque_path: false,
+            path: String::new(),
+            query: None,
+            fragment: None,
+        }
+    }
+
+    /// In lowercase, without the `:`.
+    pub fn scheme(&self) -> &str {
+        &self.scheme
+    }
+
+    /// `""` if there is none.
+    pub fn username(&self) -> &str {
+        &self.username
+    }
+
+    /// `""` if there is none.
+    pub fn password(&self) -> &str {
+        &self.password
+    }
+
+    /// The host, or `None` if the URL has no place for one, as `mailto:a@b.example`, `data:,x` and `blob:https://a.example/1` have not.
+    pub fn host(&self) -> Option<&Host> {
+        self.host.as_ref()
+    }
+
+    /// The port, or `None` if it is the scheme's default or the scheme has none.
+    pub fn port(&self) -> Option<u16> {
+        self.port
+    }
+
+    /// The port to connect to, or `None` if none is given and the scheme has none.
+    pub fn port_or_default(&self) -> Option<u16> {
+        match self.port {
+            Some(port) => Some(port),
+            None => default_port(&self.scheme),
+        }
+    }
+
+    /// The path. It begins with `/`, or is `""`, or is opaque.
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// What follows the `?`.
+    pub fn query(&self) -> Option<&str> {
+        self.query.as_deref()
+    }
+
+    /// What follows the `#`.
+    pub fn fragment(&self) -> Option<&str> {
+        self.fragment.as_deref()
+    }
+
+    /// Whether there is a user name or a password.
+    pub fn has_credentials(&self) -> bool {
+        self.username.len() > 0 || self.password.len() > 0
+    }
+
+    /// Whether the path is one text and no list of segments, as in `mailto:a@b.example`.
+    pub fn has_opaque_path(&self) -> bool {
+        self.opaque_path
+    }
+
+    /// Whether the scheme is http, https, ws, wss, ftp or file. In these `\` counts as `/`, and hosts are domains and addresses.
+    pub fn is_special(&self) -> bool {
+        is_special(&self.scheme)
+    }
+
+    pub(crate) fn is_file(&self) -> bool {
+        self.scheme == "file"
+    }
+
+    /// The URL without `#` and what follows, as a request is made for it.
+    pub fn without_fragment(&self) -> String {
+        self.written(false)
+    }
+
+    pub(crate) fn written(&self, with_fragment: bool) -> String {
+        let mut out = self.scheme.clone();
+        out.push(':');
+        if let Some(host) = &self.host {
+            out.push_str("//");
+            if self.has_credentials() {
+                out.push_str(&self.username);
+                if self.password.len() > 0 {
+                    out.push(':');
+                    out.push_str(&self.password);
+                }
+                out.push('@');
+            }
+            out.push_str(&host.written());
+            if let Some(port) = self.port {
+                out.push(':');
+                out.push_str(&port.to_string());
+            }
+        } else if !self.opaque_path && self.path.as_bytes().starts_with(b"//") {
+            // Or the path would be read as a host.
+            out.push_str("/.");
+        }
+        out.push_str(&self.path);
+        if let Some(query) = &self.query {
+            out.push('?');
+            out.push_str(query);
+        }
+        if with_fragment {
+            if let Some(fragment) = &self.fragment {
+                out.push('#');
+                out.push_str(fragment);
+            }
+        }
+        out
+    }
+
+    /// The Unix path of a `file` URL, decoded: `/etc/a b` for `file:///etc/a%20b`, and `/C:/x` for `file:///C:/x`. It need not be
+    /// UTF-8. The query and the fragment are left out.
+    ///
+    /// `NotAFile` for another scheme, for a host other than `localhost`, and for `%2F` and `%00`, which no file's name can have.
+    pub fn to_unix_path(&self) -> Result<Vec<u8>, UrlError> {
+        let is_here = match &self.host {
+            Some(Host::Empty) => true,
+            _ => false,
+        };
+        if !self.is_file() || !is_here {
+            return Err(UrlError::NotAFile);
+        }
+        let path = self.path.as_bytes();
+        for at in 0..path.len() {
+            if let Some(b) = escape_at(path, at) {
+                if b == b'/' || b == 0 {
+                    return Err(UrlError::NotAFile);
+                }
+            }
+        }
+        Ok(decode(path))
+    }
+
+    /// The origin of an http, https, ws, wss or ftp URL, and of a `blob:` URL of http or https, which is that of the URL in its path.
+    /// `None` for every other: such a URL has the same origin as no URL. So compare with `same_origin`, since `None == None`.
+    pub fn origin(&self) -> Option<Origin> {
+        Origin::of(self)
+    }
+
+    /// Whether both have an origin, and it is the same.
+    pub fn same_origin(&self, other: &Url) -> bool {
+        match (self.origin(), other.origin()) {
+            (Some(ours), Some(theirs)) => ours == theirs,
+            _ => false,
+        }
+    }
+
+    pub(crate) fn cannot_have_credentials_or_port(&self) -> bool {
+        match &self.host {
+            None => true,
+            Some(Host::Empty) => true,
+            Some(_) => self.is_file(),
+        }
+    }
+
+    /// `port`, or none if it is the scheme's default.
+    pub(crate) fn replace_port(&mut self, port: u16) {
+        self.port = if default_port(&self.scheme) == Some(port) { None } else { Some(port) };
+    }
+
+    pub(crate) fn replace_scheme(&mut self, scheme: String) {
+        self.scheme = scheme;
+        if let Some(port) = self.port {
+            self.replace_port(port);
+        }
+    }
+
+    /// Changes the scheme, without a `:`. A URL without a port gets the new scheme's default.
+    ///
+    /// `NotAllowed` between a special scheme (http, https, ws, wss, ftp, file) and one that is not, and between `file` and another.
+    pub fn set_scheme(&mut self, scheme: &str) -> Result<(), UrlError> {
+        let Some(scheme) = scheme_of(scheme) else { return Err(UrlError::InvalidScheme) };
+        if is_special(&scheme) != self.is_special() || (scheme == "file") != self.is_file() {
+            return Err(UrlError::NotAllowed);
+        }
+        self.replace_scheme(scheme);
+        Ok(())
+    }
+
+    /// Changes the user name. What may not stand there is percent-encoded, but a `%` stays: give plain text to `percent::encode` first,
+    /// with `Set::Component`. `""` removes it, which every URL allows.
+    ///
+    /// `NotAllowed` if the URL has no host, or is a `file` URL.
+    pub fn set_username(&mut self, username: &str) -> Result<(), UrlError> {
+        if username.len() > 0 && self.cannot_have_credentials_or_port() {
+            return Err(UrlError::NotAllowed);
+        }
+        self.username = encode(username.as_bytes(), Set::Userinfo);
+        Ok(())
+    }
+
+    /// Changes the password, as `set_username` the user name.
+    pub fn set_password(&mut self, password: &str) -> Result<(), UrlError> {
+        if password.len() > 0 && self.cannot_have_credentials_or_port() {
+            return Err(UrlError::NotAllowed);
+        }
+        self.password = encode(password.as_bytes(), Set::Userinfo);
+        Ok(())
+    }
+
+    /// Changes the host, given without a port. An IPv6 address is in brackets. The port stays.
+    ///
+    /// `NotAllowed` if the path is opaque. `""` is a host for `file` and for schemes that are not special, but not beside a user name, a
+    /// password or a port.
+    pub fn set_host(&mut self, host: &str) -> Result<(), UrlError> {
+        if self.opaque_path {
+            return Err(UrlError::NotAllowed);
+        }
+        let parsed = if self.is_file() { file_host_of(host.as_bytes())? } else { host::parse(host.as_bytes(), self.is_special())? };
+        if host.len() == 0 && (self.has_credentials() || self.port.is_some()) {
+            return Err(UrlError::MissingHost);
+        }
+        self.host = Some(parsed);
+        Ok(())
+    }
+
+    /// Changes the port. `None` is the scheme's default, which every URL allows.
+    ///
+    /// `NotAllowed` if the URL has no host, or is a `file` URL.
+    pub fn set_port(&mut self, port: Option<u16>) -> Result<(), UrlError> {
+        let Some(port) = port else {
+            self.port = None;
+            return Ok(());
+        };
+        if self.cannot_have_credentials_or_port() {
+            return Err(UrlError::NotAllowed);
+        }
+        self.replace_port(port);
+        Ok(())
+    }
+
+    /// Changes the path. `.` and `..` in it are resolved, a `/` is put before it if none is there, and what may not stand in a path is
+    /// percent-encoded, `?` and `#` too, but a `%` stays.
+    ///
+    /// `NotAllowed` if the path is opaque.
+    pub fn set_path(&mut self, path: &str) -> Result<(), UrlError> {
+        if self.opaque_path {
+            return Err(UrlError::NotAllowed);
+        }
+        parser::replace_path(self, path.as_bytes());
+        Ok(())
+    }
+
+    /// Puts plain text after the path as one more segment, with `/`, `?`, `%` and the like in it percent-encoded. After a path that
+    /// ends in `/`, it takes the place of the empty segment there. `""` leaves a path that ends in `/`.
+    ///
+    /// `DotSegment` for `.` and `..`, which would be resolved in any spelling. `NotAllowed` if the path is opaque.
+    pub fn push_segment(&mut self, text: &str) -> Result<(), UrlError> {
+        if self.opaque_path {
+            return Err(UrlError::NotAllowed);
+        }
+        if text == "." || text == ".." {
+            return Err(UrlError::DotSegment);
+        }
+        if !self.path.as_bytes().ends_with(b"/") {
+            self.path.push('/');
+        }
+        self.path.push_str(&encode(text.as_bytes(), Set::Component));
+        Ok(())
+    }
+
+    /// Changes what follows the `?`, or with `None` removes both. What may not stand there is percent-encoded, `#` too, but `%`, `&`, `=`
+    /// and `+` stay: `form::write` makes a query of plain names and values.
+    pub fn set_query(&mut self, query: Option<&str>) {
+        match query {
+            Some(text) => parser::replace_query(self, text.as_bytes()),
+            None => self.query = None,
+        }
+    }
+
+    /// Changes what follows the `#`, or with `None` removes both.
+    pub fn set_fragment(&mut self, fragment: Option<&str>) {
+        self.fragment = match fragment {
+            Some(text) => Some(encode(text.as_bytes(), Set::Fragment)),
+            None => None,
+        };
+    }
+}
+
+impl Display for Url {
+    ghost shows = { λ _. Some specs.any_text };
+
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.written(true))
+    }
+}

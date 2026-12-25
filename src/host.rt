@@ -1,0 +1,495 @@
+// Copyright 2026 The slither contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Hosts: domain names, IPv4 and IPv6 addresses, and the hosts of schemes that the standard knows nothing of.
+
+use crate::error::UrlError;
+use crate::percent::{Set, ascii, decode, hex_value, push};
+use forktongue::{Hyphens, Options};
+use std::fmt::{self, Display, Formatter};
+use std::net::{Ipv4Addr, Ipv6Addr};
+use std::str;
+
+/// Where a URL leads. Written with `Display`, it is as in the URL.
+#[derive(Clone, Debug, PartialEq, Eq, Drop)]
+pub enum Host {
+    /// A domain name in lowercase ASCII, with names of other scripts in Punycode. It need not be a name that DNS could have: `a..b`
+    /// and `xn--a` are domains to the URL Standard, and so is `example.com.`, another than `example.com`.
+    Domain(String),
+    /// An IPv4 address, however it was spelled: `127.0.0.1`, `127.1`, `0x7f.1` and `2130706433` are one.
+    Ipv4(Ipv4Addr),
+    /// An IPv6 address. It is written in brackets, and without dots.
+    Ipv6(Ipv6Addr),
+    /// The host of a scheme other than http, https, ws, wss, ftp and file. It is kept as it was, percent-encoded, with its capitals,
+    /// and never read as an IPv4 address.
+    Opaque(String),
+    /// The host is there and empty, as in `file:///etc`.
+    Empty,
+}
+
+impl Host {
+    /// Reads a host as an http URL has it: without a port, and an IPv6 address in its brackets.
+    pub fn parse(text: &str) -> Result<Host, UrlError> {
+        parse(text.as_bytes(), true)
+    }
+
+    /// The host to show to a person: `bücher.example` for `xn--bcher-kva.example`. A domain that is no right international name is
+    /// given in ASCII, as `Display` does it, and so is every other host.
+    ///
+    /// Compare and look up what `Display` writes, never this. Two names that look the same can be two hosts.
+    pub fn to_unicode(&self) -> String {
+        if let Host::Domain(name) = self {
+            if let Ok(shown) = options().to_unicode(name) {
+                return shown;
+            }
+        }
+        self.written()
+    }
+
+    pub(crate) fn written(&self) -> String {
+        match self {
+            Host::Domain(name) => name.clone(),
+            Host::Ipv4(address) => ipv4_text(address.to_bits()),
+            Host::Ipv6(address) => ipv6_text(address.segments()),
+            Host::Opaque(text) => text.clone(),
+            Host::Empty => String::new(),
+        }
+    }
+}
+
+impl Display for Host {
+    ghost shows = { λ _. Some specs.any_text };
+
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.written())
+    }
+}
+
+/// The URL Standard's choices for domain names: no check that can be left out.
+fn options() -> Options {
+    Options::new().hyphens(Hyphens::Any).host_characters(false).dns_lengths(false)
+}
+
+/// A forbidden host code point.
+fn is_forbidden_host(b: u8) -> bool {
+    b == 0 || b == b'\t' || b == b'\n' || b == b'\r' || b == b' ' || b == b'#' || b == b'/' || b == b':'
+        || b == b'<' || b == b'>' || b == b'?' || b == b'@' || b == b'[' || b == b'\\' || b == b']' || b == b'^'
+        || b == b'|'
+}
+
+/// A forbidden domain code point.
+fn is_forbidden_domain(b: u8) -> bool {
+    is_forbidden_host(b) || b < 0x20 || b == b'%' || b == 0x7f
+}
+
+fn is_digit(b: u8) -> bool
+    ensures { result ≡ true → (48 ≤ b) × (b ≤ 57) }
+{
+    b >= b'0' && b <= b'9'
+}
+
+/// Values above this are refused by every caller, so a number's value is not tracked past it.
+const NUMBER_CAP: u64 = 0x1_0000_0000;
+
+/// The IPv4 number parser: decimal, `0x` hexadecimal or `0` octal; the value is capped at `NUMBER_CAP`.
+fn ipv4_number(part: &[u8]) -> Option<u64>
+    ensures { (v : ℕ) → result ≡ Some v → v ≤ 4294967296 }
+{
+    if part.len() == 0 {
+        return None;
+    }
+    let mut start = 0;
+    let mut radix: u64 = 10;
+    if part.len() >= 2 && part[0] == b'0' && (part[1] == b'x' || part[1] == b'X') {
+        start = 2;
+        radix = 16;
+    } else if part.len() >= 2 && part[0] == b'0' {
+        start = 1;
+        radix = 8;
+    }
+    let mut value: u64 = 0;
+    let mut at = start;
+    while at < part.len() {
+        let Some(digit) = hex_value(part[at]) else { return None };
+        if digit as u64 >= radix {
+            return None;
+        }
+        value = value * radix + digit as u64;
+        if value > NUMBER_CAP {
+            value = NUMBER_CAP;
+        }
+        at += 1;
+    }
+    Some(value)
+}
+
+/// The part of `text` after its last dot, a single trailing dot ignored.
+fn last_part(text: &[u8]) -> &[u8] {
+    let mut end = text.len();
+    if end > 0 && text[end - 1] == b'.' {
+        end -= 1;
+    }
+    let mut start = end;
+    while start > 0 && text[start - 1] != b'.' {
+        start -= 1;
+    }
+    &text[start..end]
+}
+
+/// The ends-in-a-number checker.
+fn ends_in_number(text: &[u8]) -> bool {
+    let last = last_part(text);
+    if last.len() == 0 {
+        return false;
+    }
+    let mut digits = true;
+    for &b in last {
+        if !is_digit(b) {
+            digits = false;
+        }
+    }
+    if digits {
+        return true;
+    }
+    last.len() >= 2 && last[0] == b'0' && (last[1] == b'x' || last[1] == b'X') && ipv4_number(last).is_some()
+}
+
+/// 256 ^ (5 - count): the bound of the last number of an IPv4 address of `count` numbers.
+fn room(count: usize) -> u64
+    ensures { result ≤ 4294967296 }
+{
+    if count <= 1 {
+        0x1_0000_0000
+    } else if count == 2 {
+        0x100_0000
+    } else if count == 3 {
+        0x1_0000
+    } else {
+        0x100
+    }
+}
+
+/// 256 ^ (3 - index): the weight of an IPv4 address's number at `index`, but for the last.
+fn weight(index: usize) -> u64
+    ensures { result ≤ 16777216 }
+{
+    if index == 0 {
+        0x100_0000
+    } else if index == 1 {
+        0x1_0000
+    } else {
+        0x100
+    }
+}
+
+/// The IPv4 parser.
+fn ipv4(text: &[u8]) -> Option<Ipv4Addr> {
+    // A single trailing dot is dropped, unless it is all there is.
+    let mut end = text.len();
+    if end > 1 && text[end - 1] == b'.' {
+        end -= 1;
+    }
+    let mut numbers = [0u64; 4];
+    let mut count = 0;
+    let mut start = 0;
+    let mut at = 0;
+    while at <= end {
+        if at == end || text[at] == b'.' {
+            if count >= 4 {
+                return None;
+            }
+            numbers[count] = ipv4_number(&text[start..at])?;
+            count += 1;
+            start = at + 1;
+        }
+        at += 1;
+    }
+    if count == 0 {
+        return None;
+    }
+    let mut i = 0;
+    while i + 1 < count {
+        if numbers[i] > 255 {
+            return None;
+        }
+        i += 1;
+    }
+    let last = numbers[count - 1];
+    if last >= room(count) {
+        return None;
+    }
+    let mut address = last;
+    let mut j = 0;
+    while j + 1 < count {
+        address = address.checked_add(numbers[j].checked_mul(weight(j))?)?;
+        j += 1;
+    }
+    if address > 0xffff_ffff {
+        return None;
+    }
+    Some(Ipv4Addr::from_bits(address as u32))
+}
+
+/// The IPv6 parser, given the text between the brackets.
+fn ipv6(text: &[u8]) -> Option<Ipv6Addr> {
+    let n = text.len();
+    let mut address = [0u16; 8];
+    let mut piece = 0;
+    let mut compress = 0;
+    let mut compressed = false;
+    let mut p = 0;
+    if n > 0 && text[0] == b':' {
+        if n < 2 || text[1] != b':' {
+            return None;
+        }
+        p = 2;
+        piece = 1;
+        compress = 1;
+        compressed = true;
+    }
+    while p < n {
+        if piece >= 8 {
+            return None;
+        }
+        if text[p] == b':' {
+            if compressed {
+                return None;
+            }
+            p += 1;
+            piece += 1;
+            compress = piece;
+            compressed = true;
+            continue;
+        }
+        let begin = p;
+        let mut value: u32 = 0;
+        let mut length: usize = 0;
+        while length < 4 && p < n {
+            let Some(digit) = hex_value(text[p]) else { break };
+            value = value * 16 + digit as u32;
+            p += 1;
+            length += 1;
+        }
+        // A piece needs a digit: what stopped the scan is neither `:` (taken above) nor the end.
+        if length == 0 {
+            return None;
+        }
+        if p < n && text[p] == b'.' {
+            // An IPv4 address in the last two pieces.
+            if piece > 6 {
+                return None;
+            }
+            p = begin;
+            let (mut o0, mut o1, mut o2, mut o3): (u32, u32, u32, u32) = (0, 0, 0, 0);
+            let mut seen: usize = 0;
+            while p < n {
+                if seen > 0 {
+                    if text[p] == b'.' && seen < 4 {
+                        p += 1;
+                    } else {
+                        return None;
+                    }
+                }
+                if p >= n || !is_digit(text[p]) {
+                    return None;
+                }
+                let first = p;
+                let mut octet: u32 = (text[p] - b'0') as u32;
+                p += 1;
+                while p < n && is_digit(text[p]) {
+                    // A number with a leading zero.
+                    if octet == 0 {
+                        return None;
+                    }
+                    octet = octet * 10 + (text[p] - b'0') as u32;
+                    if octet > 255 {
+                        return None;
+                    }
+                    p += 1;
+                }
+                if seen >= 4 {
+                    return None;
+                }
+                if seen == 0 {
+                    o0 = octet;
+                } else if seen == 1 {
+                    o1 = octet;
+                } else if seen == 2 {
+                    o2 = octet;
+                } else {
+                    o3 = octet;
+                }
+                seen += 1;
+            }
+            if seen != 4 {
+                return None;
+            }
+            address[piece] = (o0 * 256 + o1) as u16;
+            address[piece + 1] = (o2 * 256 + o3) as u16;
+            piece += 2;
+            break;
+        } else if p < n && text[p] == b':' {
+            p += 1;
+            if p >= n {
+                return None;
+            }
+        } else if p < n {
+            return None;
+        }
+        address[piece] = value as u16;
+        piece += 1;
+    }
+    if compressed {
+        let mut swaps = piece - compress;
+        let mut to = 7;
+        while to > 0 && swaps > 0 {
+            let from = compress + swaps - 1;
+            let moved = address[from];
+            address[from] = address[to];
+            address[to] = moved;
+            to -= 1;
+            swaps -= 1;
+        }
+    } else if piece != 8 {
+        return None;
+    }
+    Some(Ipv6Addr::from_segments(address))
+}
+
+/// The host of a scheme that is not special.
+fn opaque(text: &[u8]) -> Result<Host, UrlError> {
+    let mut out: Vec<u8> = Vec::new();
+    for &b in text {
+        if is_forbidden_host(b) {
+            return Err(UrlError::ForbiddenHostCharacter);
+        }
+        push(&mut out, Set::Control, b);
+    }
+    Ok(Host::Opaque(ascii(&out)))
+}
+
+/// The standard's domain to ASCII: a domain that is ASCII is only put in lowercase, whatever its `xn--` labels stand for.
+fn domain_to_ascii(domain: &[u8]) -> Result<String, UrlError> {
+    let Ok(text) = str::from_utf8(domain) else { return Err(UrlError::HostNotUtf8) };
+    let name = if text.is_ascii() {
+        text.to_ascii_lowercase()
+    } else {
+        match options().to_ascii(text) {
+            Ok(name) => name,
+            Err(error) => return Err(UrlError::InvalidDomain(error)),
+        }
+    };
+    if name.len() == 0 {
+        return Err(UrlError::MissingHost);
+    }
+    for &b in name.as_bytes() {
+        if is_forbidden_domain(b) {
+            return Err(UrlError::ForbiddenHostCharacter);
+        }
+    }
+    Ok(name)
+}
+
+/// The standard's host parser. `special` is whether the URL's scheme is special: the host of another is opaque.
+pub(crate) fn parse(text: &[u8], special: bool) -> Result<Host, UrlError> {
+    if text.len() > 0 && text[0] == b'[' {
+        if text.len() < 2 || text[text.len() - 1] != b']' {
+            return Err(UrlError::InvalidIpv6);
+        }
+        return match ipv6(&text[1..text.len() - 1]) {
+            Some(address) => Ok(Host::Ipv6(address)),
+            None => Err(UrlError::InvalidIpv6),
+        };
+    }
+    if !special {
+        if text.len() == 0 {
+            return Ok(Host::Empty);
+        }
+        return opaque(text);
+    }
+    if text.len() == 0 {
+        return Err(UrlError::MissingHost);
+    }
+    let name = domain_to_ascii(&decode(text))?;
+    if ends_in_number(name.as_bytes()) {
+        return match ipv4(name.as_bytes()) {
+            Some(address) => Ok(Host::Ipv4(address)),
+            None => Err(UrlError::InvalidIpv4),
+        };
+    }
+    Ok(Host::Domain(name))
+}
+
+/// Four decimal numbers with dots between.
+fn ipv4_text(address: u32) -> String {
+    let mut out: Vec<u8> = Vec::new();
+    let mut shift: u32 = 32;
+    while shift > 0 {
+        shift -= 8;
+        let octet = (address >> shift) % 256;
+        if octet >= 100 {
+            out.push(b'0' + (octet / 100) as u8);
+        }
+        if octet >= 10 {
+            out.push(b'0' + (octet / 10 % 10) as u8);
+        }
+        out.push(b'0' + (octet % 10) as u8);
+        if shift > 0 {
+            out.push(b'.');
+        }
+    }
+    ascii(&out)
+}
+
+/// The standard's text of an IPv6 address, in brackets. std's differs: it writes `::ffff:1.2.3.4` for `::ffff:102:304`.
+fn ipv6_text(pieces: [u16; 8]) -> String {
+    // The first longest run of two or more zero pieces is compressed.
+    let (mut best_start, mut best_length) = (8, 0);
+    let mut i = 0;
+    while i < 8 {
+        if pieces[i] == 0 {
+            let mut j = i + 1;
+            while j < 8 && pieces[j] == 0 {
+                j += 1;
+            }
+            if j - i > best_length && j - i >= 2 {
+                best_start = i;
+                best_length = j - i;
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    let digits = b"0123456789abcdef";
+    let mut out: Vec<u8> = Vec::new();
+    out.push(b'[');
+    let mut i = 0;
+    while i < 8 {
+        if i == best_start {
+            out.push(b':');
+            if i == 0 {
+                out.push(b':');
+            }
+            i += best_length;
+            continue;
+        }
+        let value = pieces[i];
+        let mut started = false;
+        let mut shift: u32 = 16;
+        while shift > 0 {
+            shift -= 4;
+            let digit = ((value as u32 >> shift) % 16) as usize;
+            if digit != 0 || started || shift == 0 {
+                out.push(digits[digit]);
+                started = true;
+            }
+        }
+        if i < 7 {
+            out.push(b':');
+        }
+        i += 1;
+    }
+    out.push(b']');
+    ascii(&out)
+}

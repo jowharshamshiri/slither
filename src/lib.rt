@@ -1,0 +1,28 @@
+// Copyright 2026 The slither contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! URLs by the WHATWG URL Standard: read alone or against a base, taken apart, changed and written, with their hosts, origins,
+//! percent-encoding and query strings.
+//!
+//! Every function ends, does not panic and stays in bounds, on any input. That the answers are those of the standard is tested,
+//! and not proved.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod error;
+pub mod form;
+mod host;
+mod origin;
+mod parser;
+pub mod percent;
+mod url;
+pub mod web;
+
+pub use error::UrlError;
+pub use host::Host;
+pub use origin::Origin;
+pub use url::{Url, default_port};
+
+#[cfg(test)]
+mod tests;

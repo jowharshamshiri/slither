@@ -1,0 +1,187 @@
+// Copyright 2026 The slither contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The setters of the web's `URL` class (URL Standard, section 6.1), for a program that gives scripts such an object.
+//!
+//! They differ from those of `Url`: a value that the URL cannot take is ignored without a word, tabs and line breaks in it are dropped,
+//! and what follows the part is too: `set_port(url, "80abc")` sets 80. `href` is `Url::parse`.
+
+use crate::host::{self, Host};
+use crate::parser::{file_host_of, port_number, replace_path, replace_query};
+use crate::percent::{Set, encode};
+use crate::url::{Url, is_special, scheme_of};
+
+fn strip(input: &str) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    for &b in input.as_bytes() {
+        if b != b'\t' && b != b'\n' && b != b'\r' {
+            out.push(b);
+        }
+    }
+    out
+}
+
+/// Where the host at the start of `text` ends, and whether a `:` ends it.
+fn host_end(text: &[u8], special: bool) -> (usize, bool)
+    ensures { (result.0 ≤ length text.now) × (result.1 ≡ true → result.0 < length text.now) }
+{
+    let mut inside = false;
+    for i in 0..text.len() {
+        let b = text[i];
+        if b == b':' && !inside {
+            return (i, true);
+        }
+        if b == b'/' || b == b'?' || b == b'#' || (special && b == b'\\') {
+            return (i, false);
+        }
+        if b == b'[' {
+            inside = true;
+        } else if b == b']' {
+            inside = false;
+        }
+    }
+    (text.len(), false)
+}
+
+fn digits_end(text: &[u8]) -> usize
+    ensures { result ≤ length text.now }
+{
+    for i in 0..text.len() {
+        if text[i] < b'0' || text[i] > b'9' {
+            return i;
+        }
+    }
+    text.len()
+}
+
+/// Takes the digits that `text` begins with as the port, if they are one.
+fn take_port(url: &mut Url, text: &[u8]) {
+    let digits = digits_end(text);
+    if digits == 0 {
+        return;
+    }
+    let Some(number) = port_number(&text[..digits]) else { return };
+    if number <= 65535 {
+        url.replace_port(number as u16);
+    }
+}
+
+/// `protocol`: the scheme, with or without a `:` and more after it. False if `value` is no scheme, for which the `protocol` of a page's
+/// `location` throws an error; a scheme that this URL cannot take is ignored.
+///
+/// This is the one change after which a URL may be read back as another: from http and its like to `file`, `http://localhost/` becomes
+/// `file://localhost/`, which is read as `file:///`. `Url::set_scheme` refuses it.
+pub fn set_protocol(url: &mut Url, value: &str) -> bool {
+    let mut name: Vec<u8> = Vec::new();
+    for b in strip(value) {
+        if b == b':' {
+            break;
+        }
+        name.push(b);
+    }
+    let Some(scheme) = scheme_of(&String::from_utf8_lossy(&name)) else { return false };
+    if url.is_special() != is_special(&scheme) || ((url.has_credentials() || url.port.is_some()) && scheme == "file") {
+        return true;
+    }
+    if url.is_file() {
+        if let Some(Host::Empty) = url.host {
+            return true;
+        }
+    }
+    url.replace_scheme(scheme);
+    true
+}
+
+/// `username`.
+pub fn set_username(url: &mut Url, value: &str) {
+    if !url.cannot_have_credentials_or_port() {
+        url.username = encode(value.as_bytes(), Set::Userinfo);
+    }
+}
+
+/// `password`.
+pub fn set_password(url: &mut Url, value: &str) {
+    if !url.cannot_have_credentials_or_port() {
+        url.password = encode(value.as_bytes(), Set::Userinfo);
+    }
+}
+
+/// `host`: the host, and the port if one follows.
+pub fn set_host(url: &mut Url, value: &str) {
+    replace_host(url, value, false);
+}
+
+/// `hostname`: the host alone. A value with a port is ignored.
+pub fn set_hostname(url: &mut Url, value: &str) {
+    replace_host(url, value, true);
+}
+
+fn replace_host(url: &mut Url, value: &str, only_host: bool) {
+    if url.opaque_path {
+        return;
+    }
+    let text = strip(value);
+    if url.is_file() {
+        let mut end = 0;
+        while end < text.len() && !(text[end] == b'/' || text[end] == b'\\' || text[end] == b'?' || text[end] == b'#') {
+            end += 1;
+        }
+        if end > text.len() {
+            return;
+        }
+        if let Ok(parsed) = file_host_of(&text[..end]) {
+            url.host = Some(parsed);
+        }
+        return;
+    }
+    let special = url.is_special();
+    let (end, colon) = host_end(&text, special);
+    if colon && (end == 0 || only_host) {
+        return;
+    }
+    if end == 0 && (special || url.has_credentials() || url.port.is_some()) {
+        return;
+    }
+    let Ok(parsed) = host::parse(&text[..end], special) else { return };
+    url.host = Some(parsed);
+    if colon {
+        take_port(url, &text[end + 1..]);
+    }
+}
+
+/// `port`: `""` for the scheme's default.
+pub fn set_port(url: &mut Url, value: &str) {
+    if url.cannot_have_credentials_or_port() {
+        return;
+    }
+    if value.len() == 0 {
+        url.port = None;
+        return;
+    }
+    take_port(url, &strip(value));
+}
+
+/// `pathname`.
+pub fn set_pathname(url: &mut Url, value: &str) {
+    if !url.opaque_path {
+        replace_path(url, &strip(value));
+    }
+}
+
+/// `search`: the query, with or without its `?`. `""` removes it.
+pub fn set_search(url: &mut Url, value: &str) {
+    if value.len() == 0 {
+        url.query = None;
+        return;
+    }
+    replace_query(url, &strip(value.strip_prefix('?').unwrap_or(value)));
+}
+
+/// `hash`: the fragment, with or without its `#`. `""` removes it.
+pub fn set_hash(url: &mut Url, value: &str) {
+    if value.len() == 0 {
+        url.fragment = None;
+        return;
+    }
+    url.fragment = Some(encode(&strip(value.strip_prefix('#').unwrap_or(value)), Set::Fragment));
+}

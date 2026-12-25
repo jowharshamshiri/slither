@@ -1,0 +1,11 @@
+schema = 1
+name = "slither"
+kind = "lib"
+version = "{{ project.version }}"
+toolchain = "0.3.58"
+description = "URLs by the WHATWG URL Standard: read them alone or against a base, take them apart, change and write them, with hosts, origins, percent-encoding and query strings"
+homepage = "https://github.com/jowharshamshiri/slither"
+license = "Apache-2.0"
+
+[dependencies]
+forktongue = "0.2.63"

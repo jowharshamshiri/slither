@@ -1,0 +1,15 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "slither",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@forktongue//:forktongue",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "slither_test",
+    crate = ":slither",
+)

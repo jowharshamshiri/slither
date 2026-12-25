@@ -1,0 +1,806 @@
+// Copyright 2026 The slither contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! One or more cases for each thing that the code decides, the README's examples and tables, and URLs made at random.
+//! conformance/ runs the cases of web-platform-tests.
+
+use crate::percent::{Set, decode, encode};
+use crate::*;
+use forktongue::IdnaError;
+
+#[partial]
+fn url(text: &str) -> Url {
+    Url::parse(text).unwrap()
+}
+
+/// `text` is read, and written as `written`.
+#[partial]
+fn is_read(text: &str, written: &str) {
+    assert!(url(text).to_string() == written);
+}
+
+#[partial]
+fn is_joined(base: &str, reference: &str, written: &str) {
+    assert!(url(base).join(reference).unwrap().to_string() == written);
+}
+
+#[partial]
+fn is_refused(text: &str, error: UrlError) {
+    assert!(Url::parse(text) == Err(error));
+}
+
+#[partial]
+fn has_host(text: &str, host: &str) {
+    assert!(url(text).host().unwrap().to_string() == host);
+}
+
+/// A change that is refused with `error` and leaves the URL as it was.
+#[partial]
+fn refuses(text: &str, error: UrlError, change: impl Fn(&mut Url) -> Result<(), UrlError> + Drop) {
+    let mut changed = url(text);
+    assert!(change(&mut changed) == Err(error));
+    assert!(changed == url(text));
+    assert!(changed.to_string() == url(text).to_string());
+}
+
+/// What is written reads back as an equal URL.
+#[partial]
+fn comes_back(url: &Url) -> bool {
+    Url::parse(&url.to_string()) == Ok(url.clone())
+}
+
+// ---- The README's examples, as they stand there.
+
+fn next_page(page: &Url, link: &str) -> Result<Option<String>, UrlError> {
+    let next = page.join(link)?;
+    if !next.same_origin(page) {
+        return Ok(None);
+    }
+    Ok(Some(next.without_fragment()))
+}
+
+fn may_fetch(text: &str) -> Option<Url> {
+    let url = Url::parse(text).ok()?;
+    if url.scheme() != "https" || url.has_credentials() || url.port().is_some() {
+        return None;
+    }
+    let is_ours = match url.host() {
+        Some(Host::Domain(name)) => name == "good.example" || name.ends_with(".good.example"),
+        _ => false,
+    };
+    if is_ours { Some(url) } else { None }
+}
+
+fn user_page(site: &Url, name: &str, tab: &str) -> Result<Url, UrlError> {
+    let mut url = site.clone();
+    url.set_path("/users/")?;
+    url.push_segment(name)?;
+    url.set_query(Some(&form::write(&[(String::from("tab"), String::from(tab))])));
+    url.set_fragment(None);
+    Ok(url)
+}
+
+fn with_page(url: &Url, page: &str) -> Url {
+    let mut pairs = form::parse(url.query().unwrap_or("").as_bytes());
+    pairs.retain(|pair| pair.0 != "page");
+    pairs.push((String::from("page"), String::from(page)));
+    let mut changed = url.clone();
+    changed.set_query(Some(&form::write(&pairs)));
+    changed
+}
+
+fn for_a_log(url: &Url) -> String {
+    let mut shown = url.clone();
+    // Taking them away is never refused.
+    let _ = shown.set_username("");
+    let _ = shown.set_password("");
+    shown.set_query(None);
+    shown.set_fragment(None);
+    shown.to_string()
+}
+
+#[test]
+#[partial]
+fn example_next_page() {
+    let page = url("https://api.example/v1/items?page=2");
+    let next = |link: &str| next_page(&page, link).unwrap();
+    assert!(next("?page=3#top") == Some(String::from("https://api.example/v1/items?page=3")));
+    assert!(next("/v1/items?page=3") == Some(String::from("https://api.example/v1/items?page=3")));
+    assert!(next("https:next") == Some(String::from("https://api.example/v1/next")));
+    assert!(next("") == Some(String::from("https://api.example/v1/items?page=2")));
+    for link in ["//evil.example/", "/\\evil.example/", "/\t/evil.example/", "http://api.example/", "https://api.example:444/", "https://api.example@evil.example/",
+        "javascript:alert(1)", "data:,x", "mailto:a@api.example"]
+    {
+        assert!(next(link) == None);
+    }
+    assert!(next_page(&page, "https://api.example:x/") == Err(UrlError::InvalidPort));
+    // Two URLs without an origin are of no common one.
+    assert!(next_page(&url("data:,x"), "data:,y").unwrap() == None);
+}
+
+#[test]
+#[partial]
+fn example_may_fetch() {
+    for text in ["https://good.example", "https://a.good.example/x", "HTTPS://GOOD.example/", "https:good.example", "https://good.example:443/", "https:\\\\good.example\\x",
+        " https://ｇｏｏｄ.example/\n"]
+    {
+        assert!(may_fetch(text).is_some());
+    }
+    for text in ["http://good.example/", "https://good.example.evil.example/", "https://evilgood.example/", "https://good.example@evil.example/", "https://evil.example\\.good.example/",
+        "https://evil.example/https://good.example/", "https://evil.example#.good.example", "https://good.example./", "https://a@good.example/", "https://:p@good.example/",
+        "https://good.example:444/", "https://127.0.0.1/", "https://[::1]/", "https://127.1/", "blob:https://good.example/x", "good.example", ""]
+    {
+        assert!(may_fetch(text).is_none());
+    }
+    // A bare dot before the name is an empty label, which DNS refuses: the host still ends as it should.
+    assert!(may_fetch("https://.good.example/").is_some());
+}
+
+#[test]
+#[partial]
+fn example_user_page() {
+    let site = url("https://site.example/a?b#c");
+    let page = |name: &str, tab: &str| user_page(&site, name, tab).map(|it| it.to_string());
+    assert!(page("ann", "posts") == Ok(String::from("https://site.example/users/ann?tab=posts")));
+    assert!(page("../admin?x#y%2e", "a&b=c d") == Ok(String::from("https://site.example/users/..%2Fadmin%3Fx%23y%252e?tab=a%26b%3Dc+d")));
+    assert!(page("\\\t|é", "") == Ok(String::from("https://site.example/users/%5C%09%7C%C3%A9?tab=")));
+    assert!(page("..", "") == Err(UrlError::DotSegment) && page(".", "") == Err(UrlError::DotSegment));
+    // An empty name gives the page of all users.
+    assert!(page("", "") == Ok(String::from("https://site.example/users/?tab=")));
+    assert!(user_page(&url("mailto:a@b.example"), "ann", "") == Err(UrlError::NotAllowed));
+}
+
+#[test]
+#[partial]
+fn example_with_page() {
+    let changed = |text: &str| with_page(&url(text), "3").to_string();
+    assert!(changed("https://a.example/?q=a+b&page=2&page=9#f") == "https://a.example/?q=a+b&page=3#f");
+    assert!(changed("https://a.example/") == "https://a.example/?page=3");
+    assert!(changed("https://a.example/?") == "https://a.example/?page=3");
+    // The rest may be spelled in another way than before, with the same names and values.
+    assert!(changed("https://a.example/?&q&&p%61ge=2&r=~'") == "https://a.example/?q=&r=%7E%27&page=3");
+}
+
+#[test]
+#[partial]
+fn example_for_a_log() {
+    assert!(for_a_log(&url("https://ann:secret@a.example:8/x?token=1#t")) == "https://a.example:8/x");
+    assert!(for_a_log(&url("mailto:a@b.example?subject=x")) == "mailto:a@b.example");
+    assert!(for_a_log(&url("file:///etc/x")) == "file:///etc/x");
+    assert!(for_a_log(&url("data:x  ?y")) == "data:x %20");
+}
+
+// ---- The README's table of what a program that compares URLs or filters hosts has to know.
+
+#[test]
+#[partial]
+fn hosts_that_are_not_where_they_seem() {
+    has_host("http://good.example@evil.example/", "evil.example");
+    has_host("http://evil.example\\.good.example/", "evil.example");
+    has_host("http://good.example\\@evil.example/", "good.example");
+    for reference in ["//evil.example", "/\\evil.example", "/\t/evil.example", "\\\\evil.example", "/\n\\evil.example"] {
+        is_joined("https://good.example/a", reference, "https://evil.example/");
+    }
+    is_joined("https://good.example/a/b", "https:evil.example", "https://good.example/a/evil.example");
+    is_joined("http://good.example/a/b", "https:evil.example", "https://evil.example/");
+    is_read("https:evil.example", "https://evil.example/");
+    is_read("https:///evil.example", "https://evil.example/");
+    is_joined("https://good.example/", "java\nscript:alert(1)", "javascript:alert(1)");
+    is_read("ht\ntps://ev\til.exam\rple/", "https://evil.example/");
+    is_read(" \u{1}http://a.example/ \u{1f}", "http://a.example/");
+}
+
+#[test]
+#[partial]
+fn numbers_are_addresses() {
+    for host in ["127.0.0.1", "127.1", "0x7f.1", "2130706433", "0177.0.0.1", "127.0.0.1.", "%31%32%37.1", "１２７。0。0。1", "0X7F000001", "127.0x.1"] {
+        let host_of = url(&format!("http://{host}/")).host().unwrap().clone();
+        assert!(host_of == Host::Ipv4(std::net::Ipv4Addr::new(127, 0, 0, 1)));
+        assert!(host_of.to_string() == "127.0.0.1");
+    }
+    for host in ["256.1.1.1", "1.2.3.4.5", "a.1", "4294967296", "1.256.1.1", "1.1.65536", "1.16777216", "08.1", "1..1", "0xffffffffffffffffffff", "a.0x", "0x100.1.1.1"] {
+        is_refused(&format!("http://{host}/"), UrlError::InvalidIpv4);
+    }
+    has_host("http://255.255.255.255/", "255.255.255.255");
+    has_host("http://4294967295/", "255.255.255.255");
+    has_host("http://1.65535/", "1.0.255.255");
+    has_host("http://1.2.65535/", "1.2.255.255");
+    has_host("http://100.20.3.40/", "100.20.3.40");
+    // The last part is no number.
+    has_host("http://1.0x7g/", "1.0x7g");
+    has_host("http://1.2.3.4../", "1.2.3.4..");
+}
+
+#[test]
+#[partial]
+fn names_that_are_other_names() {
+    has_host("http://example.com./", "example.com.");
+    has_host("http://ex%61mple.com/", "example.com");
+    has_host("http://ＥＸＡＭＰＬＥ.com/", "example.com");
+    has_host("http://EXAMPLE.com/", "example.com");
+    for host in ["a..b", "a_b", "xn--a", "a.", "xn--a!b"] {
+        assert!(url(&format!("http://{host}/")).host() == Some(&Host::Domain(String::from(host))));
+    }
+}
+
+#[test]
+#[partial]
+fn spellings_that_stay_apart() {
+    for text in ["http://a.example/%7Eb", "http://a.example/~b", "http://a.example/%2f", "http://a.example/%2F", "http://a.example/a//b", "http://a.example/?", "http://a.example/#",
+        "http://a.example/?a=1&b=2", "http://a.example/?b=2&a=1"]
+    {
+        is_read(text, text);
+    }
+    assert!(url("http://a.example/?") != url("http://a.example/") && url("http://a.example/#") != url("http://a.example/"));
+    assert!(url("http://a.example") == url("http://a.example/") && url("http://a.example:80/x/../") == url("http://a.example/"));
+    is_read("http://a.example/a/%2e%2E/b/.%2e/%2E/c/%2e", "http://a.example/c/");
+}
+
+#[test]
+#[partial]
+fn a_blob_has_an_origin_and_no_host() {
+    let blob = url("blob:https://good.example/x");
+    assert!(blob.host() == None && blob.same_origin(&url("https://good.example/")));
+    assert!(url("blob:ftp://good.example/x").origin() == None);
+    assert!(url("blob:blob:https://good.example/x").origin() == None);
+    assert!(url("blob:x").origin() == None);
+}
+
+// ---- Reading.
+
+#[test]
+#[partial]
+fn parts_are_taken_apart() {
+    let all = url("HTTPS://us%65r:p:w@Example.COM:8080/a/b c?d=e'f#g`h");
+    assert!(all.scheme() == "https" && all.username() == "us%65r" && all.password() == "p%3Aw");
+    assert!(all.host() == Some(&Host::Domain(String::from("example.com"))) && all.port() == Some(8080) && all.port_or_default() == Some(8080));
+    assert!(all.path() == "/a/b%20c" && all.query() == Some("d=e%27f") && all.fragment() == Some("g%60h"));
+    assert!(all.is_special() && all.has_credentials() && !all.has_opaque_path());
+    assert!(all.without_fragment() == "https://us%65r:p%3Aw@example.com:8080/a/b%20c?d=e%27f");
+    let plain = url("foo://h?a'b");
+    assert!(plain.path() == "" && plain.query() == Some("a'b") && plain.fragment() == None && !plain.is_special() && !plain.has_credentials());
+    assert!(plain.port_or_default() == None && url("ws://h").port_or_default() == Some(80));
+    let mail = url("mailto:a b@c.example");
+    assert!(mail.has_opaque_path() && mail.host() == None && mail.path() == "a b@c.example" && !mail.is_special());
+    is_read("http://user:@h/", "http://user@h/");
+    is_read("http://:p@h/", "http://:p@h/");
+    is_read("http://a@b@h/", "http://a%40b@h/");
+    assert!(url("http://:p@h/").has_credentials());
+}
+
+#[test]
+#[partial]
+fn ports_are_numbers() {
+    is_read("http://h:80/", "http://h/");
+    is_read("https://h:80/", "https://h:80/");
+    is_read("http://h:/", "http://h/");
+    is_read("http://h:00065535/", "http://h:65535/");
+    is_read("foo://h:80/", "foo://h:80/");
+    is_read("http://h:0/", "http://h:0/");
+    for port in ["65536", "x", "8x", "-1", "99999999999999999999", " 1"] {
+        is_refused(&format!("http://h:{port}/"), UrlError::InvalidPort);
+    }
+    assert!(default_port("http") == Some(80) && default_port("ws") == Some(80) && default_port("https") == Some(443) && default_port("wss") == Some(443));
+    assert!(default_port("ftp") == Some(21) && default_port("file") == None && default_port("HTTP") == None);
+}
+
+#[test]
+#[partial]
+fn errors_say_what_is_wrong() {
+    is_refused("", UrlError::NoBase);
+    is_refused("a.example/x", UrlError::NoBase);
+    is_refused("1http://h/", UrlError::NoBase);
+    is_refused("ht_tp://h/", UrlError::NoBase);
+    is_refused("http://", UrlError::MissingHost);
+    is_refused("http://:80/", UrlError::MissingHost);
+    is_refused("foo://:80/", UrlError::MissingHost);
+    is_refused("http://\u{ad}/", UrlError::MissingHost);
+    is_refused("http://a@/", UrlError::CredentialsWithoutHost);
+    is_refused("http://a b/", UrlError::ForbiddenHostCharacter);
+    is_refused("http://a%2Fb/", UrlError::ForbiddenHostCharacter);
+    is_refused("http://a%25b/", UrlError::ForbiddenHostCharacter);
+    is_refused("http://a%7Fb/", UrlError::ForbiddenHostCharacter);
+    is_refused("foo://a b/", UrlError::ForbiddenHostCharacter);
+    is_refused("http://%ff/", UrlError::HostNotUtf8);
+    is_refused("http://é.xn--/", UrlError::InvalidDomain(IdnaError::InvalidPunycode));
+    is_refused("http://[::1/", UrlError::InvalidIpv6);
+    is_refused("http://[::1]x/", UrlError::InvalidIpv6);
+    is_refused("http://[/", UrlError::InvalidIpv6);
+    assert!(url("mailto:a").join("b") == Err(UrlError::NoBase) && url("mailto:a").join("") == Err(UrlError::NoBase));
+    assert!(url("mailto:a?q#f").join("#g").unwrap().to_string() == "mailto:a?q#g");
+    let all = [UrlError::NoBase, UrlError::InvalidScheme, UrlError::MissingHost, UrlError::ForbiddenHostCharacter, UrlError::HostNotUtf8,
+        UrlError::InvalidDomain(IdnaError::InvalidBidi), UrlError::InvalidIpv4, UrlError::InvalidIpv6, UrlError::InvalidPort, UrlError::CredentialsWithoutHost,
+        UrlError::DotSegment, UrlError::NotAllowed, UrlError::NotAFile];
+    for i in 0..all.len() {
+        assert!(all[i].to_string().len() > 5);
+        for j in 0..i {
+            assert!(all[i].to_string() != all[j].to_string());
+        }
+    }
+}
+
+#[test]
+#[partial]
+fn references_are_joined() {
+    let base = "http://u:p@h:8/a/b?c#d";
+    is_joined(base, "", "http://u:p@h:8/a/b?c");
+    is_joined(base, "#x", "http://u:p@h:8/a/b?c#x");
+    is_joined(base, "?x", "http://u:p@h:8/a/b?x");
+    is_joined(base, "x", "http://u:p@h:8/a/x");
+    is_joined(base, "/x", "http://u:p@h:8/x");
+    is_joined(base, "\\x", "http://u:p@h:8/x");
+    is_joined(base, "../../../x", "http://u:p@h:8/x");
+    is_joined(base, "..", "http://u:p@h:8/");
+    is_joined(base, "//x", "http://x/");
+    is_joined(base, "http:x", "http://u:p@h:8/a/x");
+    is_joined(base, "https:x", "https://x/");
+    is_joined("foo://h/a/b", "\\x", "foo://h/a/\\x");
+    is_joined("foo://h/a/b", "//x", "foo://x");
+    is_joined("foo://h/a/b", "///x", "foo:///x");
+    is_joined("foo:/a/b", "x", "foo:/a/x");
+}
+
+#[test]
+#[partial]
+fn file_urls_have_drives_and_no_localhost() {
+    is_read("file://localhost/C|/x", "file:///C:/x");
+    is_read("file:///C:/../x", "file:///C:/x");
+    is_read("file:///C:/a/../../x", "file:///C:/x");
+    is_read("file:///Cd/../x", "file:///x");
+    is_read("file:///a/C|/", "file:///a/C|/");
+    is_read("http://h/C:/../x", "http://h/x");
+    is_read("file://C|/x", "file:///C:/x");
+    is_read("file:c:\\x", "file:///c:/x");
+    is_read("file:x?q", "file:///x?q");
+    is_read("file:", "file:///");
+    is_joined("file:///C:/a/b", "/x", "file:///C:/x");
+    is_joined("file:///C:/a/b", "/D:/x", "file:///D:/x");
+    is_joined("file:///C:/a/b", "D|/x", "file:///D:/x");
+    is_joined("file:///C:/a/b", "D|x", "file:///C:/a/D|x");
+    is_joined("file:///C:", "x", "file:///C:/x");
+    is_joined("file:///Cx/a", "/x", "file:///x");
+    is_joined("file://h/a/b?q", "", "file://h/a/b?q");
+    is_joined("file://h/a/b?q", "#f", "file://h/a/b?q#f");
+    is_joined("file://h/a/b?q", "?r", "file://h/a/b?r");
+    is_joined("file://h/a/b", "c", "file://h/a/c");
+    is_joined("file://h/a/b", "///c", "file:///c");
+    is_joined("file://h/a/b", "//LOCALHOST/c", "file:///c");
+    is_joined("http://h/a", "file:c", "file:///c");
+}
+
+#[test]
+#[partial]
+fn opaque_paths_and_paths_without_a_host() {
+    is_read("data:x \u{e9}<\"#y", "data:x %C3%A9<\"#y");
+    is_read("data:x  ?y", "data:x %20?y");
+    is_read("data:x  #y", "data:x %20#y");
+    is_read("foo:/.//a", "foo:/.//a");
+    assert!(url("foo:/.//a").path() == "//a" && url("foo:/.//a").host() == None);
+    is_read("foo:/a/..//b", "foo:/.//b");
+    is_read("foo:a/../b", "foo:a/../b");
+}
+
+#[test]
+#[partial]
+fn hosts_of_other_schemes_are_opaque() {
+    for (text, host) in [("foo://127.1", "127.1"), ("foo://EXAMPLE.com", "EXAMPLE.com"), ("foo://ex%61mple", "ex%61mple"), ("foo://\u{e9}", "%C3%A9")] {
+        assert!(url(text).host() == Some(&Host::Opaque(String::from(host))));
+    }
+    assert!(url("foo://[::1]").host() == Some(&Host::Ipv6(std::net::Ipv6Addr::new(0, 0, 0, 0, 0, 0, 0, 1))));
+    assert!(url("foo:///x").host() == Some(&Host::Empty) && url("file:///x").host() == Some(&Host::Empty));
+}
+
+#[test]
+#[partial]
+fn ipv6_addresses_are_read_and_written() {
+    for (given, written) in [("::", "::"), ("::1", "::1"), ("1::", "1::"), ("0:0::1", "::1"), ("1:0:0:2:0:0:0:3", "1:0:0:2::3"), ("1:0:0:2:0:0:3:4", "1::2:0:0:3:4"),
+        ("1:0:2:3:4:5:6:7", "1:0:2:3:4:5:6:7"), ("ABCD:ef01:0001:10::", "abcd:ef01:1:10::"), ("::ffff:127.0.0.1", "::ffff:7f00:1"), ("::127.0.0.1", "::7f00:1"),
+        ("1:2:3:4:5:6:7::", "1:2:3:4:5:6:7:0"), ("1:2:3:4:5:6:255.255.255.255", "1:2:3:4:5:6:ffff:ffff"), ("::2:3:4:5:6:7:8", "0:2:3:4:5:6:7:8")]
+    {
+        let host = Host::parse(&format!("[{given}]")).unwrap();
+        assert!(host.to_string() == format!("[{written}]"));
+        let Host::Ipv6(address) = host else { panic!("no address") };
+        assert!(address == given.parse().unwrap());
+    }
+    for text in ["", ":", ":::", "1", "1:2:3:4:5:6:7", "1:2:3:4:5:6:7:8:9", "1::2::3", "12345::", "::g", "1:", ":1", "::1.2.3", "::1.2.3.4.5", "::1.2.3.256", "::01.2.3.4", "::1.2.3.4x",
+        "1:2:3:4:5:6:7:1.2.3.4", "fe80::1%25eth0", "fe80::1%eth0", "1:2:3:4:5:6:7:8::", "::1.2..4", "::1.2.3.", "::.1.2.3"]
+    {
+        assert!(Host::parse(&format!("[{text}]")) == Err(UrlError::InvalidIpv6));
+    }
+}
+
+#[test]
+#[partial]
+fn a_host_is_read_alone() {
+    assert!(Host::parse("B\u{fc}cher.example") == Ok(Host::Domain(String::from("xn--bcher-kva.example"))));
+    assert!(Host::parse("a.example:80") == Err(UrlError::ForbiddenHostCharacter));
+    assert!(Host::parse("::1") == Err(UrlError::ForbiddenHostCharacter));
+    assert!(Host::parse("") == Err(UrlError::MissingHost));
+    for forbidden in ["\0", "\t", "\n", "\r", " ", "#", "/", ":", "<", ">", "?", "@", "[", "\\", "]", "^", "|", "%", "\u{7f}", "\u{1}"] {
+        assert!(Host::parse(&format!("a{forbidden}b")) == Err(UrlError::ForbiddenHostCharacter));
+    }
+}
+
+#[test]
+#[partial]
+fn hosts_are_shown_in_unicode() {
+    let shown = |text: &str| Host::parse(text).unwrap().to_unicode();
+    assert!(shown("xn--bcher-kva.example") == "bücher.example" && shown("BÜCHER.example") == "bücher.example");
+    assert!(shown("xn--a.example") == "xn--a.example" && shown("127.1") == "127.0.0.1" && shown("[::1]") == "[::1]");
+    assert!(shown("r3---sn_x.example") == "r3---sn_x.example");
+}
+
+// ---- Changing.
+
+#[test]
+#[partial]
+fn parts_are_changed() {
+    let mut it = url("http://h/a?b#c");
+    assert!(it.set_scheme("HTTPS") == Ok(()) && it.set_username("a:b%40é") == Ok(()) && it.set_password("p/w") == Ok(()));
+    assert!(it.set_host("[::1]") == Ok(()) && it.set_port(Some(8)) == Ok(()) && it.set_path("x/../y z?#\t\u{e9}%41") == Ok(()));
+    it.set_query(Some("?a#b'\n"));
+    it.set_fragment(Some("#`\t"));
+    assert!(it.to_string() == "https://a%3Ab%40%C3%A9:p%2Fw@[::1]:8/y%20z%3F%23%09%C3%A9%41??a%23b%27%0A##%60%09");
+    assert!(it.set_username("") == Ok(()) && it.set_password("") == Ok(()) && it.set_port(None) == Ok(()));
+    it.set_query(None);
+    it.set_fragment(None);
+    assert!(it.to_string() == "https://[::1]/y%20z%3F%23%09%C3%A9%41");
+}
+
+#[test]
+#[partial]
+fn a_scheme_takes_its_default_port_along() {
+    let mut it = url("http://h:443/");
+    assert!(it.set_scheme("https") == Ok(()) && it.port() == None);
+    assert!(it.set_scheme("http") == Ok(()) && it.to_string() == "http://h/" && it.port_or_default() == Some(80));
+    assert!(it.set_port(Some(80)) == Ok(()) && it.port() == None && it.set_port(Some(81)) == Ok(()) && it.port() == Some(81));
+    let mut other = url("foo://h:80/");
+    assert!(other.set_scheme("bar+1.2-x") == Ok(()) && other.to_string() == "bar+1.2-x://h:80/");
+}
+
+#[test]
+#[partial]
+fn changes_are_refused_whole() {
+    for scheme in ["", "1a", "a b", "http:", "é", "a\n"] {
+        refuses("http://h/", UrlError::InvalidScheme, |it| it.set_scheme(scheme));
+    }
+    refuses("http://h/", UrlError::NotAllowed, |it| it.set_scheme("foo"));
+    refuses("foo://h/", UrlError::NotAllowed, |it| it.set_scheme("http"));
+    refuses("http://h/", UrlError::NotAllowed, |it| it.set_scheme("file"));
+    refuses("file://h/", UrlError::NotAllowed, |it| it.set_scheme("http"));
+    for text in ["mailto:a", "file://h/x", "file:///x", "foo:/x", "foo:///x"] {
+        refuses(text, UrlError::NotAllowed, |it| it.set_username("a"));
+        refuses(text, UrlError::NotAllowed, |it| it.set_password("a"));
+        refuses(text, UrlError::NotAllowed, |it| it.set_port(Some(1)));
+        let mut same = url(text);
+        assert!(same.set_username("") == Ok(()) && same.set_password("") == Ok(()) && same.set_port(None) == Ok(()) && same == url(text));
+    }
+    refuses("mailto:a", UrlError::NotAllowed, |it| it.set_host("h"));
+    refuses("mailto:a", UrlError::NotAllowed, |it| it.set_path("/x"));
+    refuses("mailto:a", UrlError::NotAllowed, |it| it.push_segment("x"));
+    refuses("http://u@h:8/x", UrlError::ForbiddenHostCharacter, |it| it.set_host("a:80"));
+    refuses("http://u@h:8/x", UrlError::ForbiddenHostCharacter, |it| it.set_host("a/b"));
+    refuses("http://u@h:8/x", UrlError::ForbiddenHostCharacter, |it| it.set_host("a\tb"));
+    refuses("http://u@h:8/x", UrlError::MissingHost, |it| it.set_host(""));
+    refuses("foo://u@h/x", UrlError::MissingHost, |it| it.set_host(""));
+    refuses("foo://h:8/x", UrlError::MissingHost, |it| it.set_host(""));
+    refuses("file://h/x", UrlError::InvalidIpv4, |it| it.set_host("1.2.3.4.5"));
+    refuses("http://h/x", UrlError::DotSegment, |it| it.push_segment(".."));
+}
+
+#[test]
+#[partial]
+fn hosts_are_changed_by_scheme() {
+    let changed = |text: &str, host: &str| {
+        let mut it = url(text);
+        assert!(it.set_host(host) == Ok(()));
+        assert!(comes_back(&it));
+        it.to_string()
+    };
+    assert!(changed("http://h:8/x", "127.1") == "http://127.0.0.1:8/x" && changed("foo://h:8/x", "127.1") == "foo://127.1:8/x");
+    assert!(changed("file:///x", "LOCALHOST") == "file:///x" && changed("file:///x", "a") == "file://a/x" && changed("file://a/x", "") == "file:///x");
+    assert!(changed("foo:/.//x", "h") == "foo://h//x" && changed("foo:/x", "") == "foo:///x");
+}
+
+#[test]
+#[partial]
+fn paths_are_changed() {
+    let changed = |text: &str, path: &str| {
+        let mut it = url(text);
+        assert!(it.set_path(path) == Ok(()));
+        assert!(comes_back(&it));
+        it.to_string()
+    };
+    assert!(changed("foo:/a", "//b") == "foo:/.//b" && changed("foo:/a", "") == "foo:/" && changed("foo://h/a", "") == "foo://h");
+    assert!(changed("foo:/a?q", "b") == "foo:/b?q" && changed("http://h/a#f", "") == "http://h/#f" && changed("http://h/a", "\\b\\..\\c") == "http://h/c");
+    assert!(changed("foo://h/a", "\\b") == "foo://h/\\b" && changed("http://h/a", "//b") == "http://h//b");
+    assert!(changed("file:///a", "C|/x/../..") == "file:///C:/" && changed("file:///C:/a", "x") == "file:///x" && changed("file://h/", "/c|") == "file://h/c:");
+}
+
+#[test]
+#[partial]
+fn segments_are_put_after_the_path() {
+    let pushed = |text: &str, segments: &[&str]| {
+        let mut it = url(text);
+        for segment in segments {
+            assert!(it.push_segment(segment) == Ok(()));
+            assert!(comes_back(&it));
+        }
+        it.to_string()
+    };
+    assert!(pushed("http://h", &["a", "b"]) == "http://h/a/b" && pushed("http://h/a/?q#f", &["b"]) == "http://h/a/b?q#f");
+    assert!(pushed("http://h/a", &[""]) == "http://h/a/" && pushed("http://h/a", &["", "", "b"]) == "http://h/a/b");
+    assert!(pushed("http://h/", &["a/b\\c", "%2e", "...", " "]) == "http://h/a%2Fb%5Cc/%252e/.../%20");
+    assert!(pushed("foo://h", &["a"]) == "foo://h/a" && pushed("foo:/", &["", "a"]) == "foo:/a" && pushed("foo:/.//", &["a"]) == "foo:/.//a");
+    assert!(pushed("file:///", &["C|", "x"]) == "file:///C%7C/x" && pushed("file:///", &["C:"]) == "file:///C%3A");
+}
+
+#[test]
+#[partial]
+fn an_opaque_path_keeps_its_last_space() {
+    for text in ["data:x  ?y#z", "data:x  #z", "data:x  ?y"] {
+        let mut it = url(text);
+        it.set_query(None);
+        assert!(comes_back(&it));
+        it.set_fragment(None);
+        assert!(comes_back(&it) && it.to_string() == "data:x %20");
+    }
+}
+
+#[test]
+#[partial]
+fn unix_paths() {
+    let path = |text: &str| url(text).to_unix_path();
+    assert!(path("file:///etc/a%20b%FF?q#f") == Ok(b"/etc/a b\xff".to_vec()) && path("file://localhost/x") == Ok(b"/x".to_vec()));
+    assert!(path("file:///C:/x") == Ok(b"/C:/x".to_vec()) && path("file:///") == Ok(b"/".to_vec()) && path("file:///%252F") == Ok(b"/%2F".to_vec()));
+    for text in ["file://h/x", "http://h/x", "file:///a%2Fb", "file:///a%2fb", "file:///a%00", "foo:///x", "data:x", "file:///%2E%2E%2Fx"] {
+        assert!(path(text) == Err(UrlError::NotAFile));
+    }
+}
+
+#[test]
+#[partial]
+fn origins_are_compared() {
+    let origin = |text: &str| url(text).origin().map(|it| it.to_string());
+    assert!(origin("https://u:p@A.example:443/x") == Some(String::from("https://a.example")) && origin("ftp://h:22") == Some(String::from("ftp://h:22")));
+    assert!(origin("ws://[::1]") == Some(String::from("ws://[::1]")) && origin("wss://h") == Some(String::from("wss://h")));
+    for text in ["file:///x", "file://h/x", "data:,x", "foo://h/", "about:blank", "javascript:x"] {
+        assert!(url(text).origin() == None && !url(text).same_origin(&url(text)));
+    }
+    let same = |a: &str, b: &str| url(a).same_origin(&url(b));
+    assert!(same("http://h/a", "http://h:80/b") && !same("http://h/", "https://h/") && !same("http://h/", "http://h:81/") && !same("http://h/", "http://h./"));
+    assert!(!same("http://h/", "data:,x") && !same("data:,x", "http://h/") && !same("ws://h/", "http://h/"));
+    let it = url("http://h:8/").origin().unwrap();
+    assert!(it.scheme() == "http" && it.host() == &Host::Domain(String::from("h")) && it.port() == Some(8) && it.port_or_default() == Some(8));
+    assert!(url("http://h/").origin().unwrap().port() == None && url("https://h/").origin().unwrap().port_or_default() == Some(443));
+}
+
+// ---- Percent-encoding and forms.
+
+#[test]
+#[partial]
+fn sets_hold_what_the_standard_says() {
+    let mut ascii: Vec<u8> = Vec::new();
+    for b in 0x20..0x7fu8 {
+        ascii.push(b);
+    }
+    let encoded = |set: Set| {
+        let mut out = String::new();
+        for b in ascii.iter() {
+            if encode(&[*b], set).len() == 3 {
+                out.push(*b as char);
+            }
+        }
+        out
+    };
+    assert!(encoded(Set::Control) == "" && encoded(Set::Fragment) == " \"<>`" && encoded(Set::Query) == " \"#<>" && encoded(Set::SpecialQuery) == " \"#'<>");
+    assert!(encoded(Set::Path) == " \"#<>?^`{}" && encoded(Set::Userinfo) == " \"#/:;<=>?@[\\]^`{|}" && encoded(Set::Component) == " \"#$%&+,/:;<=>?@[\\]^`{|}");
+    for set in [Set::Control, Set::Fragment, Set::Query, Set::SpecialQuery, Set::Path, Set::Userinfo, Set::Component] {
+        assert!(encode(b"\0\x1f\x7f\x80\xff", set) == "%00%1F%7F%80%FF");
+    }
+}
+
+#[test]
+#[partial]
+fn decoding_undoes_component() {
+    let mut bytes: Vec<u8> = Vec::new();
+    for b in 0..=255u8 {
+        bytes.push(b);
+    }
+    assert!(decode(encode(&bytes, Set::Component).as_bytes()) == bytes);
+    assert!(decode(b"%41%4a%4A%%4%4g%g4%25%34%31") == b"AJJ%%4%4g%g4%41");
+    assert!(decode(b"%") == b"%" && decode(b"%4") == b"%4" && decode(b"") == b"");
+    // Not so for the other sets, which leave `%` alone.
+    assert!(encode(b"%41", Set::Path) == "%41");
+}
+
+#[partial]
+fn pairs(given: &[(&str, &str)]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for pair in given {
+        out.push((String::from(pair.0), String::from(pair.1)));
+    }
+    out
+}
+
+#[test]
+#[partial]
+fn forms_are_read_and_written() {
+    assert!(form::parse(b"") == pairs(&[]) && form::parse(b"&&") == pairs(&[]) && form::parse(b"=") == pairs(&[("", "")]));
+    assert!(form::parse(b"a&b=&=c&d==e&f+%2B=g%20%zz") == pairs(&[("a", ""), ("b", ""), ("", "c"), ("d", "=e"), ("f +", "g %zz")]));
+    assert!(form::parse(b"%ff=\xff&\xef\xbb\xbfa") == pairs(&[("\u{fffd}", "\u{fffd}"), ("\u{feff}a", "")]));
+    assert!(form::write(&pairs(&[("a b", "c+d&e=f%"), ("", ""), ("é", "*-._~!'()")])) == "a+b=c%2Bd%26e%3Df%25&=&%C3%A9=*-._%7E%21%27%28%29");
+    assert!(form::write(&[]) == "");
+}
+
+#[test]
+#[partial]
+fn forms_come_back() {
+    let mut random = Random::new(3);
+    for _ in 0..500 {
+        let mut list = Vec::new();
+        for _ in 0..random.below(4) {
+            list.push((random.text(3), random.text(3)));
+        }
+        assert!(form::parse(form::write(&list).as_bytes()) == list);
+    }
+}
+
+// ---- The web's setters. conformance/ has many more cases.
+
+#[test]
+#[partial]
+fn web_setters_ignore_what_is_wrong() {
+    let mut it = url("http://h:8/a");
+    web::set_port(&mut it, "80abc");
+    assert!(it.to_string() == "http://h/a");
+    web::set_port(&mut it, "x");
+    web::set_port(&mut it, "65536");
+    web::set_host(&mut it, "a b");
+    web::set_hostname(&mut it, "b:9");
+    assert!(it.to_string() == "http://h/a");
+    web::set_host(&mut it, "b:9/x");
+    assert!(it.to_string() == "http://b:9/a");
+    web::set_port(&mut it, "");
+    web::set_hostname(&mut it, "c?d");
+    web::set_pathname(&mut it, "\t/x?y\n");
+    web::set_search(&mut it, "?a#b");
+    web::set_hash(&mut it, "#c\td");
+    web::set_username(&mut it, "u");
+    web::set_password(&mut it, "p");
+    assert!(it.to_string() == "http://u:p@c/x%3Fy?a%23b#cd");
+    web::set_search(&mut it, "");
+    web::set_hash(&mut it, "");
+    assert!(it.query() == None && it.fragment() == None);
+}
+
+#[test]
+#[partial]
+fn web_protocol_can_make_a_url_that_is_read_as_another() {
+    let changed = |text: &str, value: &str| {
+        let mut it = url(text);
+        (web::set_protocol(&mut it, value), it.to_string())
+    };
+    assert!(changed("http://h/", "https:foo") == (true, String::from("https://h/")) && changed("http://h/", "foo") == (true, String::from("http://h/")));
+    assert!(changed("http://h/", "") == (false, String::from("http://h/")) && changed("http://h/", "é") == (false, String::from("http://h/")));
+    assert!(changed("http://h:8/", "file") == (true, String::from("http://h:8/")) && changed("file:///x", "http") == (true, String::from("file:///x")));
+    let (_, local) = changed("http://localhost/", "file");
+    assert!(local == "file://localhost/" && url(&local).to_string() == "file:///");
+}
+
+// ---- URLs and changes made at random.
+
+#[derive(Drop)]
+struct Random(u64);
+
+const PIECES: [&str; 54] = ["http:", "https:", "file:", "foo:", "ws:", "data:", "/", "/", "//", "\\", "?", "#", "@", ":", ".", "..", "%2e", "C:", "C|", "c|/", "localhost",
+    "h", "a.b", "1.2", "0x7f.1", "[::1]", "[::ffff:1.2.3.4]", "é", "%41", "%", " ", "\t", "\n", "'", "\"", "80", "443", ":80", ":443", "x", "%20", "|", "^", "&", "=", "+",
+    "\0", "xn--a", "ß", ".", "/..", "/.", "//h", " #"];
+
+impl Random {
+    fn new(seed: u64) -> Random {
+        Random(seed * 2 + 88172645463325253)
+    }
+
+    #[partial]
+    fn below(&mut self, count: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        ((self.0 >> 11) % count as u64) as usize
+    }
+
+    #[partial]
+    fn text(&mut self, most: usize) -> String {
+        let mut out = String::new();
+        for _ in 0..self.below(most + 1) {
+            out.push_str(PIECES[self.below(PIECES.len())]);
+        }
+        out
+    }
+
+    #[partial]
+    fn scheme(&mut self) -> &'static str {
+        ["http", "https", "file", "foo", "ws", "bar", "blob", ""][self.below(8)]
+    }
+}
+
+/// One change by a setter of `Url`, and what it said.
+#[partial]
+fn change(it: &mut Url, random: &mut Random) -> Result<(), UrlError> {
+    match random.below(10) {
+        0 => it.set_scheme(random.scheme()),
+        1 => it.set_username(&random.text(2)),
+        2 => it.set_password(&random.text(2)),
+        3 => it.set_host(&random.text(2)),
+        4 => it.set_port([None, Some(80), Some(443), Some(8)][random.below(4)]),
+        5 => it.set_path(&random.text(4)),
+        6 => it.push_segment(&random.text(2)),
+        7 => {
+            it.set_query(None);
+            Ok(())
+        }
+        8 => {
+            it.set_query(Some(&random.text(3)));
+            Ok(())
+        }
+        _ => {
+            let text = random.text(3);
+            it.set_fragment(if random.below(2) == 0 { None } else { Some(&text) });
+            Ok(())
+        }
+    }
+}
+
+/// One change by a setter of `web`, but for `set_protocol` to `file`.
+#[partial]
+fn web_change(it: &mut Url, random: &mut Random) {
+    let value = random.text(4);
+    match random.below(9) {
+        0 => {
+            let scheme = random.scheme();
+            if scheme != "file" {
+                web::set_protocol(it, scheme);
+            }
+        }
+        1 => web::set_username(it, &value),
+        2 => web::set_password(it, &value),
+        3 => web::set_host(it, &value),
+        4 => web::set_hostname(it, &value),
+        5 => web::set_port(it, &value),
+        6 => web::set_pathname(it, &value),
+        7 => web::set_search(it, &value),
+        _ => web::set_hash(it, &value),
+    }
+}
+
+#[test]
+#[partial]
+fn what_is_written_reads_back() {
+    let mut random = Random::new(1);
+    let (mut read, mut joined, mut changed, mut refused) = (0, 0, 0, 0);
+    for _ in 0..60_000 {
+        let Ok(mut it) = Url::parse(&random.text(9)) else { continue };
+        read += 1;
+        assert!(comes_back(&it));
+        if let Ok(other) = it.join(&random.text(6)) {
+            joined += 1;
+            assert!(comes_back(&other));
+        }
+        for _ in 0..4 {
+            let before = it.clone();
+            match change(&mut it, &mut random) {
+                Ok(()) => changed += 1,
+                Err(_) => {
+                    refused += 1;
+                    assert!(it == before);
+                }
+            }
+            assert!(comes_back(&it));
+            web_change(&mut it, &mut random);
+            assert!(comes_back(&it));
+        }
+    }
+    // Enough of each, or the run says nothing.
+    assert!(read > 5_000 && joined > 2_000 && changed > 10_000 && refused > 2_000);
+}
