@@ -281,4 +281,4 @@ RFC 3986 reads some URLs in another way, and so do programs that follow it. That
 
 ## Licence
 
-Apache-2.0. The test cases in the repository's `conformance/wpt/` are under the 3-Clause BSD licence and are not part of the can.
+Apache-2.0. `NOTICE` has the terms of the standard, whose algorithms slither follows. The test cases in the repository's `conformance/wpt/` are under the 3-Clause BSD licence and are not part of the can.

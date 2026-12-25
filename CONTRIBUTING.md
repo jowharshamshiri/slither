@@ -18,4 +18,4 @@ conformance/run.sh            # the standard's cases
 tools/mutants.sh /tmp/slither-mutants              # the tests find defects
 ```
 
-The can holds the first three rows, `README.md` and `LICENSE`: `rack can list` shows what is in it.
+The can holds the first three rows, `README.md`, `LICENSE` and `NOTICE`: `rack can list` shows what is in it.
