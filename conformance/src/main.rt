@@ -1,0 +1,271 @@
+// Copyright 2026 The slither contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Runs slither on the cases of web-platform-tests in wpt/, read from the unchanged files, and times long inputs:
+//!
+//!     conformance WPT
+
+#![dialect(Rust)]
+
+mod json;
+mod times;
+
+use json::Value;
+use slither::{Host, Url, form, percent, web};
+use std::process::ExitCode;
+
+/// What was compared, and how much of it was wrong.
+struct Count {
+    what: &'static str,
+    cases: usize,
+    wrong: usize,
+}
+
+impl Count {
+    fn new(what: &'static str) -> Count {
+        Count { what, cases: 0, wrong: 0 }
+    }
+
+    fn case(&mut self, is_right: bool, about: impl FnOnce() -> String) {
+        self.cases += 1;
+        if !is_right {
+            self.wrong += 1;
+            if self.wrong <= 5 {
+                println!("  {}: {}", self.what, about().escape_debug());
+            }
+        }
+    }
+
+    /// Prints the count, and says whether all are right and none is missing.
+    fn end(self, wanted: usize) -> bool {
+        println!("{} {:>5} {}", if self.wrong == 0 { "right" } else { "wrong" }, if self.wrong == 0 { self.cases } else { self.wrong }, self.what);
+        if self.cases != wanted {
+            println!("  {} cases where there should be {wanted}", self.cases);
+        }
+        self.wrong == 0 && self.cases == wanted
+    }
+}
+
+/// The cases of a file, whose other elements are comments.
+fn cases(file: &Value) -> Vec<&Value> {
+    file.list().iter().filter(|it| matches!(it, Value::Object(_))).collect()
+}
+
+fn text_or_null(value: Option<&Value>) -> Option<&str> {
+    match value {
+        None | Some(Value::Null) => None,
+        Some(text) => Some(text.text()),
+    }
+}
+
+/// What the class `URL` of the web gives as `name`, as section 6.1 of the URL Standard defines it.
+fn getter(url: &Url, name: &str) -> String {
+    let host = url.host().map(Host::to_string).unwrap_or_default();
+    let port = url.port().map(|port| port.to_string());
+    let after = |mark: &str, part: Option<&str>| match part {
+        None | Some("") => String::new(),
+        Some(text) => format!("{mark}{text}"),
+    };
+    match name {
+        "href" => url.to_string(),
+        "origin" => url.origin().map(|origin| origin.to_string()).unwrap_or(String::from("null")),
+        "protocol" => format!("{}:", url.scheme()),
+        "username" => url.username().to_string(),
+        "password" => url.password().to_string(),
+        "host" => match port {
+            Some(port) => format!("{host}:{port}"),
+            None => host,
+        },
+        "hostname" => host,
+        "port" => port.unwrap_or_default(),
+        "pathname" => url.path().to_string(),
+        "search" => after("?", url.query()),
+        "hash" => after("#", url.fragment()),
+        _ => panic!("a getter {name}"),
+    }
+}
+
+const GETTERS: [&str; 11] = ["href", "origin", "protocol", "username", "password", "host", "hostname", "port", "pathname", "search", "hash"];
+
+/// Whether every getter that `expected` names gives what it says, and which does not.
+fn compared(url: &Url, expected: &Value) -> Result<usize, String> {
+    let mut seen = 0;
+    for name in GETTERS {
+        if let Some(wanted) = expected.member(name) {
+            seen += 1;
+            let got = getter(url, name);
+            if got != wanted.text() {
+                return Err(format!("{name} is {got} and not {}", wanted.text()));
+            }
+        }
+    }
+    Ok(seen)
+}
+
+fn parsing(file: &Value) -> bool {
+    let mut count = Count::new("urltestdata.json: URLs");
+    let mut origins = Count::new("urltestdata.json: the origins among them");
+    let mut again = Count::new("urltestdata.json: what is written reads back as the same");
+    for case in cases(file) {
+        let input = case.member("input").unwrap().text();
+        let base = text_or_null(case.member("base"));
+        let url = match base {
+            Some(base) => Url::parse(base).and_then(|base| base.join(input)),
+            None => Url::parse(input),
+        };
+        let about = |what: String| format!("{input} at {base:?}: {what}");
+        if case.member("failure").is_some_and(Value::truth) {
+            count.case(url.is_err(), || about(format!("{url:?}")));
+            continue;
+        }
+        let Ok(url) = url else {
+            count.case(false, || about(format!("{url:?}")));
+            continue;
+        };
+        let answer = compared(&url, case);
+        count.case(matches!(answer, Ok(seen) if seen >= 9), || about(format!("{answer:?}")));
+        if let Some(origin) = case.member("origin") {
+            origins.case(getter(&url, "origin") == origin.text(), || about(getter(&url, "origin")));
+        }
+        again.case(Url::parse(&url.to_string()).as_ref() == Ok(&url), || about(url.to_string()));
+    }
+    let ends = [count.end(987), origins.end(468), again.end(682)];
+    ends == [true; 3]
+}
+
+fn set(url: &mut Url, name: &str, value: &str) {
+    match name {
+        "protocol" => {
+            web::set_protocol(url, value);
+        }
+        "username" => web::set_username(url, value),
+        "password" => web::set_password(url, value),
+        "host" => web::set_host(url, value),
+        "hostname" => web::set_hostname(url, value),
+        "port" => web::set_port(url, value),
+        "pathname" => web::set_pathname(url, value),
+        "search" => web::set_search(url, value),
+        "hash" => web::set_hash(url, value),
+        "href" => {
+            if let Ok(other) = Url::parse(value) {
+                *url = other;
+            }
+        }
+        _ => panic!("a setter {name}"),
+    }
+}
+
+fn setters(file: &Value) -> bool {
+    let mut count = Count::new("setters_tests.json: changes by the setters of `web`");
+    for (name, list) in file.members() {
+        if name == "comment" {
+            continue;
+        }
+        for case in list.list() {
+            let (href, value) = (case.member("href").unwrap().text(), case.member("new_value").unwrap().text());
+            let mut url = Url::parse(href).expect(href);
+            set(&mut url, name, value);
+            let answer = compared(&url, case.member("expected").unwrap());
+            count.case(matches!(answer, Ok(seen) if seen > 0), || format!("{name} = {value} on {href}: {answer:?}"));
+        }
+    }
+    count.end(284)
+}
+
+/// Each host in a URL, and given to the setters of the host, as toascii.window.js does it. That leaves out an empty input.
+fn hosts(what: &'static str, file: &Value, wanted: usize) -> bool {
+    let mut count = Count::new(what);
+    for case in cases(file) {
+        let input = case.member("input").unwrap().text();
+        let output = text_or_null(case.member("output"));
+        if input.is_empty() {
+            continue;
+        }
+        let read = Url::parse(&format!("https://{input}/x")).ok().map(|url| url.to_string());
+        count.case(read == output.map(|host| format!("https://{host}/x")), || format!("{input}: {read:?}"));
+        for name in ["host", "hostname"] {
+            let mut url = Url::parse("https://x/x").unwrap();
+            set(&mut url, name, input);
+            count.case(getter(&url, name) == output.unwrap_or("x"), || format!("{name} = {input}: {url}"));
+        }
+    }
+    count.end(wanted)
+}
+
+/// Each input as a query and as a fragment, as percent-encoding.window.js does it, of which UTF-8 is the encoding here.
+fn encoding(file: &Value) -> bool {
+    let mut count = Count::new("percent-encoding.json: in a query, a fragment and by `percent`");
+    for case in cases(file) {
+        let input = case.member("input").unwrap().text();
+        let output = case.member("output").unwrap().member("utf-8").unwrap().text();
+        let url = Url::parse(&format!("https://doesnotmatter.invalid/?{input}#{input}")).unwrap();
+        count.case(url.query() == Some(output) && url.fragment() == Some(output), || format!("{input}: {url}"));
+        let encoded = percent::encode(input.as_bytes(), percent::Set::SpecialQuery);
+        count.case(encoded == output && percent::decode(encoded.as_bytes()) == input.as_bytes(), || format!("{input}: {encoded}"));
+    }
+    count.end(16)
+}
+
+/// The table of urlencoded-parser.any.js.
+fn form_table(text: &str) -> bool {
+    let name = "urlencoded-parser.any.js";
+    let mut count = Count::new("urlencoded-parser.any.js: forms that are read");
+    let end = text.find("].forEach(").expect("the end of the table");
+    for case in cases(&json::read(name, &text[..end + 1])) {
+        let input = case.member("input").unwrap().text();
+        let wanted: Vec<(String, String)> =
+            case.member("output").unwrap().list().iter().map(|pair| (pair.list()[0].text().to_string(), pair.list()[1].text().to_string())).collect();
+        let pairs = form::parse(input.as_bytes());
+        count.case(pairs == wanted, || format!("{input}: {pairs:?}"));
+        let written = form::write(&pairs);
+        count.case(form::parse(written.as_bytes()) == wanted, || format!("{input}: {written}"));
+    }
+    count.end(70)
+}
+
+/// The steps of urlsearchparams-stringifier.any.js, one a line, up to those that have a URL.
+fn form_steps(text: &str) -> bool {
+    let name = "urlsearchparams-stringifier.any.js";
+    let mut count = Count::new("urlsearchparams-stringifier.any.js: forms that are written");
+    let end = text.find("const url = new URL(").expect("the steps with a URL");
+    let mut pairs = Vec::new();
+    for line in text[..end].lines() {
+        let line = line.trim();
+        let arguments = |start: &str| line.strip_prefix(start).map(|rest| json::arguments(name, rest));
+        if let Some(given) = arguments("params = new URLSearchParams").or(arguments("var params = new URLSearchParams")) {
+            pairs = form::parse(given.first().map(String::as_str).unwrap_or("").as_bytes());
+        } else if let Some(given) = arguments("params.append") {
+            pairs.push((given[0].clone(), given[1].clone()));
+        } else if let Some(given) = arguments("params.delete") {
+            pairs.retain(|pair| pair.0 != given[0]);
+        } else if let Some(rest) = line.strip_prefix("assert_equals(params + '', ").or(line.strip_prefix("assert_equals(params.toString(), ")) {
+            let wanted = json::arguments(name, &format!("({rest}")).remove(0);
+            let written = form::write(&pairs);
+            count.case(written == wanted, || format!("{written} and not {wanted}"));
+        } else if !matches!(line, "" | "var params;" | "test(function() {" | "test(() => {") && !line.starts_with("}, '") && !line.starts_with("//") {
+            panic!("{name}: a line that is no known step: {line}");
+        }
+    }
+    count.end(32)
+}
+
+fn main() -> ExitCode {
+    let arguments: Vec<String> = std::env::args().collect();
+    assert!(arguments.len() == 2, "usage: conformance WPT");
+    let text = |file: &str| std::fs::read_to_string(format!("{}/{file}", arguments[1])).expect(file);
+    let value = |file: &str| json::read(file, &text(file));
+    let ends = [
+        parsing(&value("urltestdata.json")),
+        setters(&value("setters_tests.json")),
+        hosts("toascii.json: hosts, in a URL and by two setters", &value("toascii.json"), 261),
+        hosts("IdnaTestV2-removed.json: the same", &value("IdnaTestV2-removed.json"), 60),
+        encoding(&value("percent-encoding.json")),
+        form_table(&text("urlencoded-parser.any.js")),
+        form_steps(&text("urlsearchparams-stringifier.any.js")),
+    ];
+    if ends != [true; 7] {
+        return ExitCode::FAILURE;
+    }
+    println!("all are right");
+    if times::run() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}

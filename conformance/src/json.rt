@@ -1,0 +1,273 @@
+// Copyright 2026 The slither contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Reads the JSON of the case files, and the tables of cases in scripts, which may have strings in single quotes and comments.
+//! Other text is a panic that says where.
+
+#[derive(Debug)]
+pub enum Value {
+    Text(String),
+    List(Vec<Value>),
+    Object(Vec<(String, Value)>),
+    Truth(bool),
+    Null,
+}
+
+impl Value {
+    pub fn text(&self) -> &str {
+        match self {
+            Value::Text(text) => text,
+            _ => panic!("not a string"),
+        }
+    }
+
+    pub fn truth(&self) -> bool {
+        match self {
+            Value::Truth(truth) => *truth,
+            _ => panic!("not true or false"),
+        }
+    }
+
+    pub fn list(&self) -> &[Value] {
+        match self {
+            Value::List(items) => items,
+            _ => panic!("not an array"),
+        }
+    }
+
+    pub fn members(&self) -> &[(String, Value)] {
+        match self {
+            Value::Object(members) => members,
+            _ => panic!("not an object"),
+        }
+    }
+
+    pub fn member(&self, name: &str) -> Option<&Value> {
+        for (known, value) in self.members() {
+            if known.as_str() == name {
+                return Some(value);
+            }
+        }
+        None
+    }
+}
+
+/// The strings in parentheses, with commas between, that `text` begins with.
+pub fn arguments(path: &str, text: &str) -> Vec<String> {
+    let mut reader = Reader { path, bytes: text.as_bytes(), at: 0 };
+    let mut out = Vec::new();
+    reader.expect(b'(');
+    if !reader.is_empty(b')') {
+        loop {
+            reader.space();
+            out.push(reader.string());
+            if !reader.goes_on(b')') {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// The value that `text` is, which the file at `path` holds.
+pub fn read(path: &str, text: &str) -> Value {
+    let mut reader = Reader { path, bytes: text.as_bytes(), at: 0 };
+    let value = reader.value();
+    reader.space();
+    if reader.at != reader.bytes.len() {
+        reader.fail("text after the end");
+    }
+    value
+}
+
+struct Reader<'a> {
+    path: &'a str,
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl Reader<'_> {
+    fn fail(&self, what: &str) -> ! {
+        panic!("{} at byte {}: {}", self.path, self.at, what)
+    }
+
+    fn peek(&self) -> u8 {
+        if self.at >= self.bytes.len() {
+            self.fail("the end");
+        }
+        self.bytes[self.at]
+    }
+
+    fn space(&mut self) {
+        while self.at < self.bytes.len() && self.bytes[self.at].is_ascii_whitespace() {
+            self.at += 1;
+        }
+        if self.bytes[self.at..].starts_with(b"//") {
+            while self.at < self.bytes.len() && self.bytes[self.at] != b'\n' {
+                self.at += 1;
+            }
+            self.space();
+        }
+    }
+
+    fn expect(&mut self, byte: u8) {
+        self.space();
+        if self.peek() != byte {
+            self.fail("another character than expected");
+        }
+        self.at += 1;
+    }
+
+    /// Whether another element follows, after a comma, or the end `close`.
+    fn goes_on(&mut self, close: u8) -> bool {
+        self.space();
+        let byte = self.peek();
+        if byte != b',' && byte != close {
+            self.fail("neither a comma nor the end");
+        }
+        self.at += 1;
+        byte == b','
+    }
+
+    fn is_empty(&mut self, close: u8) -> bool {
+        self.space();
+        let empty = self.peek() == close;
+        if empty {
+            self.at += 1;
+        }
+        empty
+    }
+
+    fn value(&mut self) -> Value {
+        self.space();
+        match self.peek() {
+            b'{' => {
+                self.at += 1;
+                let mut members = Vec::new();
+                if !self.is_empty(b'}') {
+                    loop {
+                        self.space();
+                        let name = self.string();
+                        self.expect(b':');
+                        let value = self.value();
+                        members.push((name, value));
+                        if !self.goes_on(b'}') {
+                            break;
+                        }
+                    }
+                }
+                Value::Object(members)
+            }
+            b'[' => {
+                self.at += 1;
+                let mut items = Vec::new();
+                if !self.is_empty(b']') {
+                    loop {
+                        items.push(self.value());
+                        if !self.goes_on(b']') {
+                            break;
+                        }
+                    }
+                }
+                Value::List(items)
+            }
+            b'"' | b'\'' => Value::Text(self.string()),
+            _ => self.word(),
+        }
+    }
+
+    fn word(&mut self) -> Value {
+        let start = self.at;
+        while self.at < self.bytes.len() {
+            let byte = self.bytes[self.at];
+            if !byte.is_ascii_alphanumeric() && byte != b'-' && byte != b'+' && byte != b'.' {
+                break;
+            }
+            self.at += 1;
+        }
+        let word = std::str::from_utf8(&self.bytes[start..self.at]).expect("ASCII");
+        match word {
+            "true" => Value::Truth(true),
+            "false" => Value::Truth(false),
+            "null" => Value::Null,
+            // The numbers are places of parse errors, which no program here reads.
+            _ if word.parse::<u32>().is_ok() => Value::Null,
+            _ => self.fail("no value"),
+        }
+    }
+
+    fn string(&mut self) -> String {
+        self.space();
+        let quote = self.peek();
+        if quote != b'"' && quote != b'\'' {
+            self.fail("no string");
+        }
+        self.at += 1;
+        let mut out: Vec<u8> = Vec::new();
+        loop {
+            let byte = self.peek();
+            self.at += 1;
+            if byte == quote {
+                break;
+            }
+            if byte != b'\\' {
+                out.push(byte);
+                continue;
+            }
+            let escape = self.peek();
+            self.at += 1;
+            let c = match escape {
+                b'n' => '\n',
+                b't' => '\t',
+                b'r' => '\r',
+                b'b' => '\u{8}',
+                b'f' => '\u{c}',
+                b'u' => self.escaped(),
+                b'"' | b'\'' | b'\\' | b'/' => escape as char,
+                b'0' => '\0',
+                _ => self.fail("no escape"),
+            };
+            out.extend_from_slice(c.to_string().as_bytes());
+        }
+        match String::from_utf8(out) {
+            Ok(text) => text,
+            Err(_) => self.fail("a string that is not UTF-8"),
+        }
+    }
+
+    /// The character of a `\u` escape, or of two that are a surrogate pair.
+    fn escaped(&mut self) -> char {
+        let mut number = self.four_digits();
+        if number >= 0xD800 && number <= 0xDBFF {
+            if self.peek() != b'\\' {
+                self.fail("a lone surrogate");
+            }
+            self.at += 1;
+            if self.peek() != b'u' {
+                self.fail("a lone surrogate");
+            }
+            self.at += 1;
+            let low = self.four_digits();
+            if low < 0xDC00 || low > 0xDFFF {
+                self.fail("a lone surrogate");
+            }
+            number = 0x10000 + (number - 0xD800) * 0x400 + (low - 0xDC00);
+        }
+        match char::from_u32(number) {
+            Some(c) => c,
+            None => self.fail("a lone surrogate"),
+        }
+    }
+
+    fn four_digits(&mut self) -> u32 {
+        let mut number = 0;
+        for _ in 0..4 {
+            match (self.peek() as char).to_digit(16) {
+                Some(digit) => number = number * 16 + digit,
+                None => self.fail("no hexadecimal digit"),
+            }
+            self.at += 1;
+        }
+        number
+    }
+}

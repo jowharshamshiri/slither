@@ -7,6 +7,7 @@
 use crate::percent::{Set, decode, encode};
 use crate::*;
 use forktongue::IdnaError;
+use std::marker::Unconditional;
 
 #[partial]
 fn url(text: &str) -> Url {
@@ -36,7 +37,7 @@ fn has_host(text: &str, host: &str) {
 
 /// A change that is refused with `error` and leaves the URL as it was.
 #[partial]
-fn refuses(text: &str, error: UrlError, change: impl Fn(&mut Url) -> Result<(), UrlError> + Drop) {
+fn refuses(text: &str, error: UrlError, change: impl Fn(&mut Url) -> Result<(), UrlError> + Drop + Unconditional) {
     let mut changed = url(text);
     assert!(change(&mut changed) == Err(error));
     assert!(changed == url(text));
@@ -358,7 +359,7 @@ fn file_urls_have_drives_and_no_localhost() {
     is_joined("file:///C:/a/b", "D|/x", "file:///D:/x");
     is_joined("file:///C:/a/b", "D|x", "file:///C:/a/D|x");
     is_joined("file:///C:", "x", "file:///C:/x");
-    is_joined("file:///Cx/a", "/x", "file:///x");
+    is_joined("file:///C:x/a", "/x", "file:///x");
     is_joined("file://h/a/b?q", "", "file://h/a/b?q");
     is_joined("file://h/a/b?q", "#f", "file://h/a/b?q#f");
     is_joined("file://h/a/b?q", "?r", "file://h/a/b?r");
@@ -402,11 +403,20 @@ fn ipv6_addresses_are_read_and_written() {
         let Host::Ipv6(address) = host else { panic!("no address") };
         assert!(address == given.parse().unwrap());
     }
-    for text in ["", ":", ":::", "1", "1:2:3:4:5:6:7", "1:2:3:4:5:6:7:8:9", "1::2::3", "12345::", "::g", "1:", ":1", "::1.2.3", "::1.2.3.4.5", "::1.2.3.256", "::01.2.3.4", "::1.2.3.4x",
+    for text in ["", ":", ":::", "1", "1:2:3:4:5:6:7", "1:2:3:4:5:6:7:8:9", "1:2:3:4:5:6:7:8:", "1::2::3", "12345::", "::g", "1:", ":1", "::1.2.3", "::1.2.3.4.5", "::1.2.3.256", "::01.2.3.4", "::1.2.3.4x",
         "1:2:3:4:5:6:7:1.2.3.4", "fe80::1%25eth0", "fe80::1%eth0", "1:2:3:4:5:6:7:8::", "::1.2..4", "::1.2.3.", "::.1.2.3"]
     {
         assert!(Host::parse(&format!("[{text}]")) == Err(UrlError::InvalidIpv6));
     }
+}
+
+#[test]
+#[partial]
+fn ipv6_addresses_are_changed_with_ports() {
+    let mut it = url("http://u@[::1]:8/");
+    assert!(it.host().unwrap().to_string() == "[::1]" && it.port() == Some(8));
+    web::set_host(&mut it, "[::2]:9");
+    assert!(it.to_string() == "http://u@[::2]:9/");
 }
 
 #[test]
@@ -608,6 +618,7 @@ fn decoding_undoes_component() {
         bytes.push(b);
     }
     assert!(decode(encode(&bytes, Set::Component).as_bytes()) == bytes);
+    assert!(encode(b"%41", Set::Component) == "%2541");
     assert!(decode(b"%41%4a%4A%%4%4g%g4%25%34%31") == b"AJJ%%4%4g%g4%41");
     assert!(decode(b"%") == b"%" && decode(b"%4") == b"%4" && decode(b"") == b"");
     // Not so for the other sets, which leave `%` alone.
@@ -636,7 +647,7 @@ fn forms_are_read_and_written() {
 #[test]
 #[partial]
 fn forms_come_back() {
-    let mut random = Random::new(3);
+    let mut random = Random(3);
     for _ in 0..500 {
         let mut list = Vec::new();
         for _ in 0..random.below(4) {
@@ -698,12 +709,11 @@ const PIECES: [&str; 54] = ["http:", "https:", "file:", "foo:", "ws:", "data:", 
     "\0", "xn--a", "ß", ".", "/..", "/.", "//h", " #"];
 
 impl Random {
-    fn new(seed: u64) -> Random {
-        Random(seed * 2 + 88172645463325253)
-    }
-
     #[partial]
-    fn below(&mut self, count: usize) -> usize {
+    fn below(&mut self, count: usize) -> usize
+        requires { 0 < count }
+        ensures { result < count }
+    {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
@@ -711,10 +721,12 @@ impl Random {
     }
 
     #[partial]
-    fn text(&mut self, most: usize) -> String {
+    fn text(&mut self, most: usize) -> String
+        requires { most < 100 }
+    {
         let mut out = String::new();
         for _ in 0..self.below(most + 1) {
-            out.push_str(PIECES[self.below(PIECES.len())]);
+            out.push_str(PIECES[self.below(54)]);
         }
         out
     }
@@ -777,22 +789,22 @@ fn web_change(it: &mut Url, random: &mut Random) {
 #[test]
 #[partial]
 fn what_is_written_reads_back() {
-    let mut random = Random::new(1);
-    let (mut read, mut joined, mut changed, mut refused) = (0, 0, 0, 0);
+    let mut random = Random(88172645463325253);
+    let (mut read, mut joined, mut changed, mut refused): (u32, u32, u32, u32) = (0, 0, 0, 0);
     for _ in 0..60_000 {
         let Ok(mut it) = Url::parse(&random.text(9)) else { continue };
-        read += 1;
+        read = read.saturating_add(1);
         assert!(comes_back(&it));
         if let Ok(other) = it.join(&random.text(6)) {
-            joined += 1;
+            joined = joined.saturating_add(1);
             assert!(comes_back(&other));
         }
         for _ in 0..4 {
             let before = it.clone();
             match change(&mut it, &mut random) {
-                Ok(()) => changed += 1,
+                Ok(()) => changed = changed.saturating_add(1),
                 Err(_) => {
-                    refused += 1;
+                    refused = refused.saturating_add(1);
                     assert!(it == before);
                 }
             }

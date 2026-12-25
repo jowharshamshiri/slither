@@ -1,0 +1,111 @@
+// Copyright 2026 The slither contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Times inputs that are hard for a URL parser, at 100 kB and at 1 MB, where one that needs the square of its length would take a hundred
+//! times as long.
+
+use slither::{Url, form};
+use std::time::Instant;
+
+/// The most that any input of 1 MB may take, in milliseconds. One that takes more is a mistake in slither, or a very slow machine.
+const MOST: f64 = 1000.0;
+
+fn repeated(start: &str, piece: &str, end: &str, size: usize) -> String {
+    let mut out = String::from(start);
+    while out.len() + piece.len() <= size {
+        out.push_str(piece);
+    }
+    out + end
+}
+
+/// Labels of `count` different characters each.
+fn labels(count: usize, size: usize) -> String {
+    let mut out = String::from("http://");
+    let mut i = 0;
+    while out.len() < size {
+        out.push(char::from_u32(0x4e00 + (i * 7919 % 20000) as u32).unwrap());
+        i += 1;
+        if i % count == 0 {
+            out.push('.');
+        }
+    }
+    out + "/"
+}
+
+fn inputs(size: usize) -> Vec<(&'static str, String)> {
+    let r = |start: &str, piece: &str, end: &str| repeated(start, piece, end, size);
+    vec![
+        ("a long segment", r("http://h/", "a", "")),
+        ("many segments", r("http://h/", "a/", "")),
+        ("segments and as many `..`", repeated("http://h/", "a/", "", size * 2 / 5) + &repeated("", "../", "", size * 3 / 5)),
+        ("`a/../` again and again", r("http://h/", "a/../", "")),
+        ("the same in a file URL", r("file:///", "a/../", "")),
+        ("the same after a long segment", repeated("file:///", "a", "/", size / 2) + &repeated("", "b/../", "", size / 2)),
+        ("`../` after a drive letter", r("file:///C:/", "../", "")),
+        ("a path that is encoded", r("http://h/", "é", "")),
+        ("tabs", r("http://h/", "\t", "")),
+        ("`@` before the host", r("http://", "@", "h/")),
+        ("`:` before the host", r("http://", ":", "@h/")),
+        ("slashes before the host", r("http:", "/", "h/")),
+        ("spaces in an opaque path", r("data:", " ", "x")),
+        ("a query that is encoded", r("http://h/?", "'", "")),
+        ("a fragment that is encoded", r("http://h/#", "`", "")),
+        ("a host in ASCII", r("http://", "a", "/")),
+        ("many labels in ASCII", r("http://", "a.", "/")),
+        ("zeros in an address", r("http://0x", "0", "1/")),
+        ("an opaque host", r("foo://", "é", "/")),
+        ("an IPv6 address of colons", r("http://[", ":", "]/")),
+        ("a label of one character", r("http://", "é", "/")),
+        ("a label of many characters", labels(usize::MAX, size)),
+        ("labels as long as may be", labels(600, size)),
+        ("labels `é`", r("http://", "é.", "/")),
+        ("a label of Punycode", r("http://é.xn--", "a", "/")),
+        ("marks to put in order", r("http://a", "\u{301}\u{316}", "/")),
+        ("`blob:` again and again", r("", "blob:", "http://h/")),
+    ]
+}
+
+fn timed(work: impl Fn() -> usize) -> (f64, usize) {
+    let mut best = f64::MAX;
+    let mut length = 0;
+    for _ in 0..3 {
+        let start = Instant::now();
+        length = work();
+        best = best.min(start.elapsed().as_secs_f64() * 1000.0);
+    }
+    (best, length)
+}
+
+fn url(text: &str) -> usize {
+    match Url::parse(text) {
+        Ok(url) => {
+            assert!(url.origin().is_some() == matches!(url.scheme(), "http"));
+            url.to_string().len()
+        }
+        Err(_) => 0,
+    }
+}
+
+/// Prints the times, and says whether none is too long.
+pub fn run() -> bool {
+    let mut is_fast = true;
+    let mut line = |what: &str, small: (f64, usize), large: (f64, usize)| {
+        println!("{:>9.3} ms {:>9.3} ms  {what}: {} bytes written", small.0, large.0, large.1);
+        if large.0 > MOST {
+            println!("  too long");
+            is_fast = false;
+        }
+    };
+    println!("    100 kB         1 MB");
+    for (small, large) in inputs(100_000).into_iter().zip(inputs(1_000_000)) {
+        line(small.0, timed(|| url(&small.1)), timed(|| url(&large.1)));
+    }
+    for (what, piece) in [("a form of `a&`", "a&"), ("a form that is encoded", "%C3%A9=+&")] {
+        let forms = [repeated("", piece, "", 100_000), repeated("", piece, "", 1_000_000)];
+        let work = |text: &str| form::write(&form::parse(text.as_bytes())).len();
+        line(what, timed(|| work(&forms[0])), timed(|| work(&forms[1])));
+    }
+    let base = Url::parse(&repeated("file:///", "a", "/b", 1_000_000)).unwrap();
+    line("`x` joined to a long file URL", (0.0, 0), timed(|| base.join("x").unwrap().to_string().len()));
+    is_fast
+}

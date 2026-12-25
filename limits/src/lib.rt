@@ -7,4 +7,73 @@
 #![targets("x86_64-linux")]
 #![total]
 
-// <A function or more that call every public function of slither.>
+use slither::percent::{Set, decode, encode};
+use slither::{Host, Origin, Url, UrlError, default_port, form, web};
+
+/// Every part of a URL and of where it leads.
+pub fn parts(text: &str, reference: &str) -> Result<usize, String> {
+    let base = Url::parse(text).map_err(|error| error.to_string())?;
+    let url = base.join(reference).map_err(|error| error.to_string())?;
+    let mut size = url.to_string().len().saturating_add(url.without_fragment().len());
+    for part in [url.scheme(), url.username(), url.password(), url.path(), url.query().unwrap_or(""), url.fragment().unwrap_or("")] {
+        size = size.saturating_add(part.len());
+    }
+    if url.has_credentials() || url.has_opaque_path() || url.is_special() || url.port() != url.port_or_default() {
+        size = size.saturating_add(1);
+    }
+    if let Some(host) = url.host() {
+        size = size.saturating_add(host.to_string().len()).saturating_add(host.to_unicode().len());
+    }
+    if let Ok(path) = url.to_unix_path() {
+        size = size.saturating_add(path.len());
+    }
+    if url == base || url.same_origin(&base) {
+        return Ok(0);
+    }
+    Ok(size)
+}
+
+/// Where an origin leads.
+pub fn place(origin: &Origin) -> (String, Host, bool) {
+    let is_default = origin.port().is_none() && origin.port_or_default() == default_port(origin.scheme());
+    (origin.to_string(), origin.host().clone(), is_default)
+}
+
+pub fn origin_of(url: &Url) -> Option<Origin> {
+    url.origin()
+}
+
+pub fn host_of(text: &str) -> Result<Host, UrlError> {
+    Host::parse(text)
+}
+
+/// Every change.
+pub fn changed(url: &mut Url, text: &str, port: Option<u16>) -> Result<(), UrlError> {
+    url.set_scheme(text)?;
+    url.set_username(text)?;
+    url.set_password(text)?;
+    url.set_host(text)?;
+    url.set_port(port)?;
+    url.set_path(text)?;
+    url.push_segment(text)?;
+    url.set_query(Some(text));
+    url.set_fragment(None);
+    Ok(())
+}
+
+/// Every change as scripts make it.
+pub fn changed_by_a_script(url: &mut Url, text: &str) -> bool {
+    web::set_username(url, text);
+    web::set_password(url, text);
+    web::set_host(url, text);
+    web::set_hostname(url, text);
+    web::set_port(url, text);
+    web::set_pathname(url, text);
+    web::set_search(url, text);
+    web::set_hash(url, text);
+    web::set_protocol(url, text)
+}
+
+pub fn encoded(text: &[u8]) -> (String, Vec<u8>, String) {
+    (encode(text, Set::Component), decode(text), form::write(&form::parse(text)))
+}

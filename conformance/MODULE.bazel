@@ -13,3 +13,5 @@ local_path_override(
     module_name = "can.slither",
     path = "..",
 )
+
+bazel_dep(name = "can.forktongue", version = "0.2.63", repo_name = "forktongue")
