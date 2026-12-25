@@ -126,9 +126,6 @@ fn replace_host(url: &mut Url, value: &str, only_host: bool) {
         while end < text.len() && !(text[end] == b'/' || text[end] == b'\\' || text[end] == b'?' || text[end] == b'#') {
             end += 1;
         }
-        if end > text.len() {
-            return;
-        }
         if let Ok(parsed) = file_host_of(&text[..end]) {
             url.host = Some(parsed);
         }

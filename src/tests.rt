@@ -210,6 +210,9 @@ fn numbers_are_addresses() {
     // The last part is no number.
     has_host("http://1.0x7g/", "1.0x7g");
     has_host("http://1.2.3.4../", "1.2.3.4..");
+    // An IPv6 address that leads to an IPv4 one says so when it is asked.
+    let Some(Host::Ipv6(mapped)) = url("http://[::ffff:127.0.0.1]/").host().cloned() else { panic!("no IPv6 address") };
+    assert!(mapped.to_ipv4_mapped() == Some(std::net::Ipv4Addr::new(127, 0, 0, 1)));
 }
 
 #[test]
@@ -455,6 +458,9 @@ fn parts_are_changed() {
     it.set_query(None);
     it.set_fragment(None);
     assert!(it.to_string() == "https://[::1]/y%20z%3F%23%09%C3%A9%41");
+    // A `%` stays, so plain text that has one is encoded first.
+    assert!(it.set_password("p%40") == Ok(()) && decode(it.password().as_bytes()) == b"p@");
+    assert!(it.set_password(&encode(b"p%40", Set::Component)) == Ok(()) && decode(it.password().as_bytes()) == b"p%40");
 }
 
 #[test]
@@ -523,6 +529,7 @@ fn paths_are_changed() {
     };
     assert!(changed("foo:/a", "//b") == "foo:/.//b" && changed("foo:/a", "") == "foo:/" && changed("foo://h/a", "") == "foo://h");
     assert!(changed("foo:/a?q", "b") == "foo:/b?q" && changed("http://h/a#f", "") == "http://h/#f" && changed("http://h/a", "\\b\\..\\c") == "http://h/c");
+    assert!(changed("https://h/", "/users/../admin") == "https://h/admin");
     assert!(changed("foo://h/a", "\\b") == "foo://h/\\b" && changed("http://h/a", "//b") == "http://h//b");
     assert!(changed("file:///a", "C|/x/../..") == "file:///C:/" && changed("file:///C:/a", "x") == "file:///x" && changed("file://h/", "/c|") == "file://h/c:");
 }
