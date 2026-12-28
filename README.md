@@ -243,7 +243,7 @@ which no file's name can have. It does not say whether a program should open tha
 
 ## What is proved
 
-`rack build` checks these claims, with Rattle toolchain 0.3.58.
+`rack build` checks these claims, with Rattle toolchain 0.27.376.
 
 - **Total:** every function ends and does not panic, for every input, `Display` of `Url`, `Host`, `Origin` and `UrlError` among them, so `to_string` never fails. That does not cover running out of memory.
 - **In bounds:** every index, slice and sum.

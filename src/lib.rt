@@ -7,7 +7,7 @@
 //! Every function ends, does not panic and stays in bounds, on any input. That the answers are those of the standard is tested,
 //! and not proved.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![total]
 
 mod error;

@@ -3,11 +3,11 @@
 
 module(name = "can.slither")
 
-bazel_dep(name = "rattle", version = "0.3.58")
+bazel_dep(name = "rattle", version = "0.27.376")
 local_path_override(
     module_name = "rattle",
     path = ".rack/toolchain/rattle",
 )
 
-bazel_dep(name = "can.forktongue", version = "0.2.63", repo_name = "forktongue")
-# rack-generated sha256:28792f8f0f95b1c167c35b04a6280a408fd4e9ee126e8bcecbcf6456af350486
+bazel_dep(name = "can.forktongue", version = "0.3.68", repo_name = "forktongue")
+# rack-generated sha256:6c33a002b9c8f4f38ee836812630509309aff4a8fac4a34f938f846c5392371a

@@ -1,7 +1,7 @@
 # Conformance
 
 `run.sh` runs slither on the cases below, read from the unchanged files, and fails if one gives another result. Then it times 30 long inputs, and fails if one of 1 MB takes over a
-second. It needs an installed Rattle toolchain 0.3.58, and `rack lock` run once in the repository.
+second. It needs an installed Rattle toolchain 0.27.376, and `rack lock` run once in the repository.
 
 All files are from [web-platform-tests](https://github.com/web-platform-tests/wpt) at `6b199f22bf686136202e5c769181b37d5eff4fea`, folder `url/`, under `wpt/LICENSE.md`. `SHA256SUMS` pins each.
 
